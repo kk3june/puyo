@@ -8,7 +8,8 @@ import { applyAttack, createBattle, eliminatePlayer, livingTeams, MAX_BATTLE_PLA
 export type Side = number;
 /** Aim changes: cycle through opponents, or focus every attack on one seat. */
 export type AimAction = 'cycle' | `focus${number}`;
-export type VersusAction = Action | AimAction;
+/** `forfeit`: the player left; the host records it so every replay agrees. */
+export type VersusAction = Action | AimAction | 'forfeit';
 export type VersusInput = { tick: number; side: Side; action: VersusAction };
 export type Slot = (VersusAction | undefined)[];
 export type VersusMatch = {
@@ -81,6 +82,7 @@ export function advanceMatch(match: VersusMatch, actions: Slot) {
   const sides = match.games.map((_, side) => side);
   for (const side of sides) {
     const action = actions[side];
+    if (action === 'forfeit' && match.out[side] === null) match.games[side].ended = true;
     if (action && isAim(action)) {
       const focus = FOCUS.exec(action);
       setTargeting(match.battle, id(side), focus ? id(Number(focus[1])) : null);
@@ -89,7 +91,7 @@ export function advanceMatch(match: VersusMatch, actions: Slot) {
   for (const side of sides) {
     if (match.out[side] !== null) continue;
     const action = actions[side];
-    advance(match.games[side], action && !isAim(action) ? action : undefined, result => {
+    advance(match.games[side], action && MOVES.has(action) ? action as Action : undefined, result => {
       if (result.chain > 0) { applyAttack(match.battle, id(side), result.score, elapsed, result.allClear); return 0; }
       return takeGarbageDrop(match.battle, id(side));
     });
@@ -110,7 +112,7 @@ export function validInput(value: unknown): value is VersusInput {
   const input = value as VersusInput;
   return !!input && Number.isInteger(input.tick) && input.tick > 0 && input.tick <= BATTLE_MAX_TICKS &&
     Number.isInteger(input.side) && input.side >= 0 && input.side < MAX_BATTLE_PLAYERS &&
-    typeof input.action === 'string' && (MOVES.has(input.action) || isAim(input.action));
+    typeof input.action === 'string' && (MOVES.has(input.action) || isAim(input.action) || input.action === 'forfeit');
 }
 
 /** Replays a full input log; at most one action per side per tick. */

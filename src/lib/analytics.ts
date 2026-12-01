@@ -1,5 +1,6 @@
 export type AnalyticsEvent = 'game_start' | 'game_end' | 'login' | 'login_click' | 'score_submit' | 'leaderboard_view'
-  | 'versus_search' | 'versus_start' | 'versus_end' | 'versus_error' | 'versus_invite' | 'versus_rematch';
+  | 'versus_search' | 'versus_start' | 'versus_end' | 'versus_error' | 'versus_invite' | 'versus_rematch'
+  | 'room_create' | 'room_join' | 'room_start' | 'room_end' | 'room_error';
 declare global {
   interface Window { dataLayer: unknown[]; gtag?: (...args: unknown[]) => void; }
 }

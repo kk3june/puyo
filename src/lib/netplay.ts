@@ -12,7 +12,7 @@ import { advanceMatch, cloneMatch, createMatch, emptySlot, focusOn, isAim, ONE_O
 export type NetMessage =
   // The host starts every game, first and rematch, with the seed all boards
   // use. Multiplayer starts also tell each guest its seat and the teams.
-  | { t: 'start'; countdown: number; seed: number; side?: Side; teams?: Team[] }
+  | { t: 'start'; countdown: number; seed: number; side?: Side; teams?: Team[]; names?: string[] }
   | { t: 'rematch' }
   | { t: 'input'; seq: number; tick: number; action: VersusAction }
   // acks[seat] is the last input sequence the host took from that guest.
@@ -56,10 +56,11 @@ export function parseMessage(raw: unknown): NetMessage | null {
       case 'start': {
         const seat = message.side === undefined && message.teams === undefined ||
           validTeams(message.teams) && Number.isInteger(message.side) && message.side! >= 1 && message.side! < message.teams.length;
-        return seat && Number.isFinite(message.countdown) && Number.isInteger(message.seed) && message.seed >= 1 && message.seed <= 0xffffffff ? message : null;
+        const names = message.names === undefined || Array.isArray(message.names) && message.names.length === message.teams?.length && message.names.every(name => typeof name === 'string' && name.length <= 20);
+        return seat && names && Number.isFinite(message.countdown) && Number.isInteger(message.seed) && message.seed >= 1 && message.seed <= 0xffffffff ? message : null;
       }
       case 'rematch': return message;
-      case 'input': return Number.isInteger(message.seq) && Number.isInteger(message.tick) && typeof message.action === 'string' && (MOVES.has(message.action) || isAim(message.action)) ? message : null;
+      case 'input': return Number.isInteger(message.seq) && Number.isInteger(message.tick) && typeof message.action === 'string' && (MOVES.has(message.action) || isAim(message.action) || message.action === 'forfeit') ? message : null;
       case 'frame': return Number.isInteger(message.tick) && Array.isArray(message.acks) && message.acks.length <= 6 && message.acks.every(count) && Array.isArray(message.inputs) && message.inputs.every(validInput) ? message : null;
       case 'ping': case 'pong': return Number.isFinite(message.at) ? message : null;
       case 'leave': return message;
@@ -116,6 +117,12 @@ export class HostSession {
     const action = aimAction(this.match, 0, target);
     if (action) this.aiming = action;
     return !!action;
+  }
+
+  /** A guest left: they are eliminated on the next tick, ahead of anything they still had queued. */
+  forfeit(side: Side) {
+    if (side < 1 || side >= this.match.games.length || this.match.out[side] !== null) return;
+    this.remote[side] = [{ tick: 0, action: 'forfeit' }];
   }
 
   receive(message: NetMessage, now = 0, from: Side = 1) {

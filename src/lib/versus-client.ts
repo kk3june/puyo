@@ -149,3 +149,25 @@ export async function connectPeer({ matchId, role }: Matched, signal: AbortSigna
     throw error;
   }
 }
+
+// Rooms: the host polls for guests and connects to each over its own pair id.
+export type RoomPair = { matchId: string };
+const postRoom = <T>(body: object, signal?: AbortSignal) => request<T>('/api/versus/room', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+}, signal ?? new AbortController().signal);
+
+export async function createRoom(signal: AbortSignal) {
+  return (await postRoom<{ code: string }>({ action: 'create' }, signal)).code;
+}
+/** Host heartbeat: forgets the dropped pairs and lists every guest pair still in the room. */
+export function pollRoom(code: string, drop: string[], signal: AbortSignal) {
+  return postRoom<RoomPair[]>({ action: 'poll', code, drop }, signal);
+}
+export async function joinRoom(code: string, signal: AbortSignal): Promise<Matched> {
+  const entry = await postRoom<Entry>({ action: 'join', code }, signal);
+  return { matchId: entry.matchId!, role: 'guest', seed: 0 };
+}
+/** Best effort, also while the page unloads. */
+export function closeRoom(code: string) {
+  void fetch('/api/versus/room', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'close', code }) }).catch(() => {});
+}

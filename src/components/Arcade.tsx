@@ -155,7 +155,7 @@ export default function Arcade() {
   const loginButton = (label = '카카오로 로그인') => <form action="/auth/login" method="post" onSubmit={() => track('login_click', { method:'kakao' })}><button className="button kakao" disabled={!authReady || !authLoaded || phase === 'playing'}><span className="chat-icon" />{label}</button></form>;
   return <div className="site-shell">
     <header className="header"><a className="logo" href="/" aria-label="PUYO ROOM 홈"><span className="logo-mark"><Blob color={2} tiny /></span>puyo<span>room</span><span className="logo-dot">✦</span></a>
-      <nav><a href="/versus">1:1 대전</a><a href="#how-to">플레이 방법</a><a href="#ranking">랭킹보드</a></nav>
+      <nav><a href="/versus">1:1 대전</a><a href="/room">친구 방</a><a href="#how-to">플레이 방법</a><a href="#ranking">랭킹보드</a></nav>
       {user ? <form action="/auth/logout" method="post"><button className="button account" disabled={phase==='playing'}>{user.name} <span>로그아웃</span></button></form> : loginButton()}
     </header>
     <main>

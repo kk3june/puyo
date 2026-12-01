@@ -1,9 +1,8 @@
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { sameOrigin } from '@/lib/http';
-import { INVITE_ALPHABET, INVITE_PATTERN } from '@/lib/versus-invite';
-import { InviteTaken, versusFailure, versusPlayer, versusStore } from '@/lib/versus-store';
+import { INVITE_PATTERN } from '@/lib/versus-invite';
+import { CodeTaken, randomCode, versusFailure, versusPlayer, versusStore } from '@/lib/versus-store';
 const json = (data: unknown) => Response.json(data, { headers: { 'Cache-Control': 'no-store' } });
-const code = () => Array.from({ length: 6 }, () => INVITE_ALPHABET[randomInt(INVITE_ALPHABET.length)]).join('');
 
 // POST {} opens an invite for this player; POST { code } joins a friend's invite.
 export async function POST(request: Request) {
@@ -18,8 +17,8 @@ export async function POST(request: Request) {
       return json(await store.joinInvite(player, body.code, randomBytes(4).readUInt32LE() || 1));
     }
     for (let attempt = 0; attempt < 5; attempt++) {
-      try { return json(await store.createInvite(player, code())); }
-      catch (error) { if (!(error instanceof InviteTaken)) throw error; }
+      try { return json(await store.createInvite(player, randomCode())); }
+      catch (error) { if (!(error instanceof CodeTaken)) throw error; }
     }
     return Response.json({ error: '초대를 만들지 못했어요. 다시 시도해 주세요.' }, { status: 503 });
   } catch (error) { return versusFailure(error); }

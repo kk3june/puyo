@@ -86,3 +86,62 @@ test('friend invites pair exactly one friend and stay out of random matchmaking'
     await assert.rejects(() => db.query(`select versus_join_invite('eve', 'ABC234', 1)`), /permission denied/);
   } finally { await db.close(); }
 });
+
+test('rooms seat up to five guests, each with its own signaling pair', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec('create role anon; create role authenticated; create role service_role bypassrls;');
+    for (const file of ['202611020001_versus_matchmaking.sql', '202611240001_versus_invites.sql', '202611260001_versus_rooms.sql'])
+      await db.exec(await readFile(new URL(`../supabase/migrations/${file}`, import.meta.url), 'utf8'));
+    const call = async <T>(sql: string, params: unknown[] = []) => (await db.query<{ r: T }>(`select ${sql} as r`, params)).rows[0].r;
+    await db.exec('set role service_role');
+    type Pair = { matchId: string };
+    const poll = (drop: string[] = []) => call<Pair[]>('versus_poll_room($1, $2, $3)', ['host', 'RXM234', drop]);
+
+    assert.deepEqual(await call('versus_create_room($1, $2)', ['host', 'RXM234']), { code: 'RXM234' });
+    await assert.rejects(() => call('versus_create_room($1, $2)', ['other', 'RXM234']), /duplicate key/, 'codes are unique');
+    await assert.rejects(() => call('versus_join_room($1, $2)', ['host', 'RXM234']), /own room/);
+    await assert.rejects(() => call('versus_join_room($1, $2)', ['g1', 'NNNE23']), /room not found/);
+    assert.deepEqual(await poll(), []);
+
+    const guests: Entry[] = [];
+    for (const name of ['g1', 'g2', 'g3', 'g4', 'g5']) guests.push(await call<Entry>('versus_join_room($1, $2)', [name, 'RXM234']));
+    assert.ok(guests.every(guest => guest.status === 'matched' && guest.role === 'guest'));
+    assert.equal(new Set(guests.map(guest => guest.matchId)).size, 5, 'one pair per guest');
+    await assert.rejects(() => call('versus_join_room($1, $2)', ['g6', 'RXM234']), /room full/);
+    assert.deepEqual((await poll()).map(pair => pair.matchId), guests.map(guest => guest.matchId));
+
+    // Each pair signals privately between the host and that guest.
+    await call('versus_post_signal($1, $2, $3)', [guests[0].matchId, 'host', JSON.stringify({ type: 'offer', sdp: 'one' })]);
+    assert.equal((await call<unknown[]>('versus_read_signals($1, $2, 0)', [guests[0].matchId, 'g1'])).length, 1);
+    await assert.rejects(() => call('versus_read_signals($1, $2, 0)', [guests[0].matchId, 'g2']), /not a match member/);
+
+    // A guest rejoining replaces their pair; a dropped pair frees its seat.
+    const again = await call<Entry>('versus_join_room($1, $2)', ['g2', 'RXM234']);
+    assert.notEqual(again.matchId, guests[1].matchId);
+    assert.equal((await poll()).length, 5);
+    assert.equal((await poll([guests[0].matchId!])).length, 4);
+    assert.equal((await call<Entry>('versus_join_room($1, $2)', ['g6', 'RXM234'])).status, 'matched');
+    assert.equal((await call<unknown[]>('versus_poll_room($1, $2, $3)', ['host', 'RXM234', null])).length, 5);
+
+    // Room pairs never show up in random matchmaking, and only the host can poll or close.
+    assert.equal((await call<Entry>('versus_enqueue($1, $2)', ['stranger', 5])).status, 'waiting');
+    await assert.rejects(() => call('versus_poll_room($1, $2, $3)', ['g1', 'RXM234', []]), /room not found/);
+    await call('versus_close_room($1, $2)', ['g1', 'RXM234']);
+    assert.equal((await poll()).length, 5, 'a guest cannot close the room');
+    await call('versus_close_room($1, $2)', ['host', 'RXM234']);
+    await assert.rejects(() => poll(), /room not found/);
+    assert.equal((await db.query<{ n: number }>(`select count(*)::int as n from versus_queue where room is not null`)).rows[0].n, 0, 'closing removes the pairs');
+
+    // Rooms expire when the host stops polling; a host has one room at a time.
+    await call('versus_create_room($1, $2)', ['host', 'RXM456']);
+    await call('versus_create_room($1, $2)', ['host', 'RXM678']);
+    await assert.rejects(() => call('versus_join_room($1, $2)', ['g1', 'RXM456']), /room not found/);
+    await db.exec(`update versus_rooms set seen_at = now() - interval '11 minutes' where code = 'RXM678'`);
+    await assert.rejects(() => call('versus_join_room($1, $2)', ['g1', 'RXM678']), /room not found/);
+
+    await db.exec('reset role; set role anon');
+    await assert.rejects(() => db.query('select * from versus_rooms'), /permission denied/);
+    await assert.rejects(() => db.query(`select versus_join_room('eve', 'RXM678')`), /permission denied/);
+  } finally { await db.close(); }
+});

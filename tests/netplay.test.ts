@@ -195,3 +195,18 @@ test('multiplayer start messages carry a valid seat and teams', () => {
   assert.ok(parseMessage(JSON.stringify({ t: 'input', seq: 1, tick: 1, action: 'focus3' })));
   assert.equal(parseMessage(JSON.stringify({ t: 'input', seq: 1, tick: 1, action: 'focus6' })), null);
 });
+
+test('a guest who leaves is eliminated for everyone and the rest play on', () => {
+  const { host, guests, tick, flush } = table([0, 1, 2], [0, 2, 2]);
+  for (let i = 0; i < 10; i++) tick();
+  host.forfeit(1);
+  tick();
+  assert.deepEqual(host.match.out.map(out => out !== null), [false, true, false]);
+  assert.equal(host.match.ended, false);
+  host.forfeit(2);
+  tick(); flush();
+  assert.equal(host.match.ended, true);
+  assert.equal(host.match.winner, 0);
+  assert.deepEqual(guests[1].confirmed, host.match);
+  assert.deepEqual(replayMatch(42, host.log, host.match.tick, [0, 1, 2]), host.match, 'forfeits are part of the replay');
+});

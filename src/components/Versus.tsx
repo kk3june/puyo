@@ -256,7 +256,7 @@ export default function Versus() {
   const busy = phase === 'searching' || phase === 'connecting';
   return <div className="site-shell versus-shell">
     <header className="header"><a className="logo" href="/" aria-label="PUYO ROOM 홈"><span className="logo-mark"><Blob color={2} tiny /></span>puyo<span>room</span><span className="logo-dot">✦</span></a>
-      <nav><a href="/">솔로 플레이</a></nav>
+      <nav><a href="/">솔로 플레이</a><a href="/room">친구 방</a></nav>
       <a className="button account" href="/">← 솔로 모드</a>
     </header>
     <main>
@@ -269,7 +269,7 @@ export default function Versus() {
               {phase !== 'playing' && <div className="board-overlay" role="status">
                 {phase === 'idle' && (incoming
                   ? <><div className="overlay-blobs"><Blob color={1}/><Blob color={2}/></div><span className="overlay-eyebrow">FRIEND INVITE</span><h2>친구의 초대</h2><p>초대 코드 <b className="invite-inline">{incoming}</b><br/>참가하면 바로 대전이 시작돼요.</p><button className="button primary start" onClick={joinFriend}>참가하기 <span>▶</span></button><button className="text-button overlay-link" onClick={clearIncoming}>모르는 상대와 하기</button></>
-                  : <><div className="overlay-blobs"><Blob color={1}/><Blob color={2}/></div><span className="overlay-eyebrow">ONLINE BATTLE</span><h2>1:1 대전</h2><p>연쇄로 방해뿌요를 보내<br/>상대를 먼저 쌓이게 하세요.</p><button className="button primary start" onClick={search}>상대 찾기 <span>▶</span></button><button className="button start" onClick={inviteFriend}>친구 초대 <span>✉</span></button><small>친선전 · 기록은 저장되지 않아요</small>{controlMode === 'gesture' && <small className="gesture-hint">보드를 밀어 이동 · 탭 회전 · 아래로 튕겨 바로 놓기</small>}</>)}
+                  : <><div className="overlay-blobs"><Blob color={1}/><Blob color={2}/></div><span className="overlay-eyebrow">ONLINE BATTLE</span><h2>1:1 대전</h2><p>연쇄로 방해뿌요를 보내<br/>상대를 먼저 쌓이게 하세요.</p><button className="button primary start" onClick={search}>상대 찾기 <span>▶</span></button><button className="button start" onClick={inviteFriend}>친구 초대 <span>✉</span></button><a className="text-button overlay-link" href="/room">3~6명이면 친구 방 만들기</a><small>친선전 · 기록은 저장되지 않아요</small>{controlMode === 'gesture' && <small className="gesture-hint">보드를 밀어 이동 · 탭 회전 · 아래로 튕겨 바로 놓기</small>}</>)}
                 {phase === 'inviting' && <><span className="overlay-eyebrow">INVITE A FRIEND</span><h2>친구 기다리는 중</h2>{invite
                   ? <><strong className="invite-code" aria-label={`초대 코드 ${invite.code.split('').join(' ')}`}>{invite.code}</strong><div className="overlay-actions">{canShare && <button className="button primary" onClick={shareInvite}>공유하기</button>}<button className={`button${canShare ? '' : ' primary'}`} onClick={copyInvite}>{copied ? '복사됨 ✓' : '링크 복사'}</button></div><small>친구가 링크로 들어오면 바로 시작해요.<br/>링크는 10분 동안 쓸 수 있어요.</small></>
                   : <div className="versus-spinner" aria-hidden="true"><Blob color={3} tiny/><Blob color={4} tiny/></div>}<button className="button start" onClick={cancel}>취소</button></>}
