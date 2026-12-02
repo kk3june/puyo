@@ -1,5 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
 
+// Once everyone is ready the game starts by itself; the host may also skip the wait.
+const startNow = async (host: Page) => {
+  await host.getByRole('button', { name: /바로 시작|게임 시작/ }).click({ timeout: 2000 }).catch(() => {});
+};
+
 // Three isolated contexts are three anonymous players. The dev server keeps
 // rooms in memory; the game itself runs over real WebRTC channels to the host.
 test('three friends fill a room, play free-for-all, aim, and survive a leaver', async ({ browser }) => {
@@ -33,8 +38,8 @@ test('three friends fill a room, play free-for-all, aim, and survive a leaver', 
   await ann.getByRole('button', { name: '준비', exact: true }).click();
   await expect(host.getByText('모두 준비하면 시작할 수 있어요.')).toBeVisible();
   await bo.getByRole('button', { name: '준비', exact: true }).click();
-  await expect(host.getByRole('button', { name: /게임 시작/ })).toBeEnabled();
-  await host.getByRole('button', { name: /게임 시작/ }).click();
+  await expect(host.getByRole('button', { name: '바로 시작' })).toBeEnabled();
+  await startNow(host);
   for (const page of [host, ann, bo]) await expect(page.locator('canvas[data-phase="playing"]')).toBeVisible({ timeout: 10_000 });
   for (const page of [host, ann, bo]) await expect(page.locator('.rival')).toHaveCount(2);
 
@@ -108,8 +113,8 @@ test('team play: players pick their own teams, full teams block, and a spectator
   await expect(place(ann, /^A팀/)).toBeDisabled();
   await expect(host.locator('.seat-list .team-tag')).toHaveText(['A', '관전', 'B', 'B', 'A']);
   for (const page of [bo, cy, dee]) await page.getByRole('button', { name: '준비', exact: true }).click();
-  await expect(host.getByRole('button', { name: /게임 시작/ })).toBeEnabled();
-  await host.getByRole('button', { name: /게임 시작/ }).click();
+  await expect(host.getByRole('button', { name: '바로 시작' })).toBeEnabled();
+  await startNow(host);
 
   for (const page of [host, bo, cy, dee]) await expect(page.locator('canvas[data-phase="playing"]')).toBeVisible({ timeout: 10_000 });
   await expect(host.locator('.rival[data-ally]')).toHaveCount(1);
@@ -146,7 +151,7 @@ test('the host can just watch while two guests play', async ({ browser }) => {
     await page.getByRole('button', { name: '준비', exact: true }).click();
   }
   await host.getByRole('group', { name: '내 자리' }).getByRole('button', { name: '관전' }).click();
-  await host.getByRole('button', { name: /게임 시작/ }).click();
+  await startNow(host);
   for (const page of [ann, bo]) await expect(page.locator('canvas[data-phase="playing"]')).toBeVisible({ timeout: 10_000 });
   await expect(ann.locator('.rival')).toHaveCount(1);
   await expect(host.locator('.aim-status')).toContainText('관전 중');
@@ -154,6 +159,27 @@ test('the host can just watch while two guests play', async ({ browser }) => {
   for (let i = 0; i < 40 && await bo.locator('canvas[data-phase="playing"]').isVisible(); i++) { await bo.keyboard.press('Space'); await bo.waitForTimeout(400); }
   await expect(ann.getByRole('heading', { name: '승리!' })).toBeVisible({ timeout: 20_000 });
   await expect(host.getByRole('heading', { name: /승리/ })).toBeVisible();
+  for (const context of contexts) await context.close();
+});
+
+test('the game starts by itself a moment after everyone is ready', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const contexts = await Promise.all([0, 1].map(() => browser.newContext()));
+  const [host, ann] = await Promise.all(contexts.map(context => context.newPage()));
+  await host.goto('/room');
+  await host.getByRole('button', { name: '방 만들기' }).click();
+  const code = (await host.locator('.invite-code').textContent())!.trim();
+  await ann.goto(`/room?code=${code}`);
+  await ann.getByRole('button', { name: '참가하기' }).click();
+  await ann.getByRole('button', { name: '준비', exact: true }).click();
+  await expect(ann.getByText('모두 준비됐어요! 곧 시작해요.')).toBeVisible();
+  // Unreadying in time cancels it.
+  await ann.getByRole('button', { name: '준비 취소' }).click();
+  await expect(host.getByText('참가자가 모두 준비하면 시작할 수 있어요.')).toBeVisible();
+  await ann.waitForTimeout(3500);
+  await expect(ann.getByRole('heading', { name: '대기실' })).toBeVisible();
+  await ann.getByRole('button', { name: '준비', exact: true }).click();
+  for (const page of [host, ann]) await expect(page.locator('canvas[data-phase="playing"]')).toBeVisible({ timeout: 10_000 });
   for (const context of contexts) await context.close();
 });
 

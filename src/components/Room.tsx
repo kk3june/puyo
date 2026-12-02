@@ -22,6 +22,8 @@ type Guest = { key: string; channel: RTCDataChannel; peer: RTCPeerConnection; he
 type Game = { side: Side | null; watch: Side; names: string[]; format: Format };
 type Session = HostSession | GuestSession | SpectatorSession;
 const COUNTDOWN_MS = 3000;
+// Once everyone is ready the game starts by itself after this pause.
+const AUTO_START_MS = 3000;
 const PING_MS = 1000;
 const POLL_MS = 1500;
 const PLAY_POLL_MS = 4000;
@@ -247,15 +249,16 @@ export default function Room() {
     watchers.current = room.members.filter(member => member.team === null && member.key !== 'host').map(member => member.key);
     seats.current.forEach((key, side) => { if (key !== 'host') sendOn(guests.current.get(key)?.channel, { t: 'start', countdown: COUNTDOWN_MS, seed, side, teams, names }); });
     for (const key of watchers.current) sendOn(guests.current.get(key)?.channel, { t: 'start', countdown: COUNTDOWN_MS, seed, teams, names, watch: true });
-    room.playing = true;
+    room.playing = true; room.starting = false;
     publish();
     track('room_start', { players: teams.length, format: room.format, watchers: room.members.length - teams.length });
     const mine = seats.current.indexOf('host');
     begin(new HostSession(seed, hostSend, teams, mine < 0 ? null : mine), { side: mine < 0 ? null : mine, watch: Math.max(0, mine), names, format: room.format });
   }
-  function backToLobby() {
+  function backToLobby(again = false) {
     const room = lobby.current;
     if (!room) return;
+    if (!again) room.resetReady();
     room.playing = false; seats.current = []; watchers.current = []; session.current = null;
     publish(); setPhase('lobby');
   }
@@ -408,6 +411,20 @@ export default function Room() {
     if (context) new GameRenderer(true).draw(context, EMPTY.view.games[0], performance.now());
   }, [phase]);
 
+  // Host: when everyone is ready, start on our own after a short pause. Any
+  // change in the lobby (someone unreadies, moves or leaves) re-checks.
+  useEffect(() => {
+    const room = lobby.current;
+    if (!isHost || phase !== 'lobby' || !room || room.playing) return;
+    const ready = !room.blocker();
+    if (ready !== room.starting) { room.starting = ready; publish(); }
+    if (!ready) return;
+    const timer = setTimeout(startGame, AUTO_START_MS);
+    return () => clearTimeout(timer);
+    // startGame only reads refs; `view` changes on every lobby update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHost, phase, view]);
+
   // ---- render ---------------------------------------------------------------
   const inGame = ['countdown', 'playing', 'done'].includes(phase) && session.current !== null;
   const match = status.view;
@@ -446,7 +463,9 @@ export default function Room() {
       : <p>{FORMATS[view.format].label} · {view.members.length}명</p>}
     <div className="segmented places" role="group" aria-label="내 자리">{places.map(({ team, label }) => <button key={label} type="button" aria-pressed={me?.team === team} disabled={!canPick(view.format, view.members, view.you, team)} onClick={() => pickTeam(team)}>{label}</button>)}</div>
     {isHost
-      ? <><button className="button primary start" onClick={startGame} disabled={!!blocker}>{view.playing ? '새 게임 시작' : '게임 시작'} <span>▶</span></button><small>{blocker ?? `${lobby.current?.players().length ?? 0}명이 플레이해요.`}</small></>
+      ? <><button className="button primary start" onClick={startGame} disabled={!!blocker}>{view.starting ? '바로 시작' : '게임 시작'} <span>▶</span></button><small className={view.starting ? 'rematch-note' : undefined}>{view.starting ? '모두 준비됐어요! 곧 시작해요.' : blocker ?? `${lobby.current?.players().length ?? 0}명이 플레이해요.`}</small></>
+      : view.starting
+        ? <><small className="rematch-note">모두 준비됐어요! 곧 시작해요.</small>{me?.team !== null && <button className="button start" onClick={() => tell({ t: 'ready', ready: false })}>준비 취소</button>}</>
       : view.playing
         ? <small>이번 판이 끝나면 함께할 수 있어요.</small>
         : me?.team === null
@@ -482,7 +501,7 @@ export default function Room() {
                 {phase === 'done' && <><span className="overlay-eyebrow">GAME OVER</span><h2>{outcome}</h2>
                   <p>{side === null ? <>{nameOf(shown)} · 최대 {match.games[shown].maxChain}연쇄 · 점수 {number(match.games[shown].score)}</> : <>{winners.length ? `${winnerName} 승리` : '모두 함께 쓰러졌어요'}<br/>최대 {match.games[side].maxChain}연쇄 · 점수 {number(match.games[side].score)}</>}</p>
                   {isHost
-                    ? <><button className="button primary start" onClick={() => { backToLobby(); startGame(); }} disabled={!!blocker}>한 판 더 <span>↻</span></button><button className="button start" onClick={backToLobby}>대기실로</button>{blocker && <small>{blocker}</small>}</>
+                    ? <><button className="button primary start" onClick={() => { backToLobby(true); startGame(); }} disabled={!!blocker}>한 판 더 <span>↻</span></button><button className="button start" onClick={() => backToLobby()}>대기실로</button>{blocker && <small>{blocker}</small>}</>
                     : <small>방장이 다음 판을 준비하고 있어요.</small>}
                   <button className="text-button overlay-link" onClick={leave}>{isHost ? '방 닫기' : '나가기'}</button></>}
                 {phase === 'error' && <><span className="overlay-eyebrow">DISCONNECTED</span><h2>대전 종료</h2><p>{error}</p><button className="button primary start" onClick={() => { setPhase('idle'); }}>처음으로 <span>↻</span></button></>}

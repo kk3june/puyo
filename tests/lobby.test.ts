@@ -105,3 +105,14 @@ test('names are cleaned and lobby messages validated', () => {
     assert.equal(parseLobby(JSON.stringify(bad)), null);
   assert.equal(parseLobby('{'), null);
 });
+
+test('after a game everyone confirms again', () => {
+  const lobby = new Lobby('host');
+  lobby.join('a', ''); lobby.join('b', '');
+  lobby.setReady('a', true); lobby.setReady('b', true);
+  assert.equal(lobby.blocker(), null);
+  lobby.resetReady();
+  assert.deepEqual(lobby.members.map(member => member.ready), [true, false, false]);
+  assert.match(lobby.blocker()!, /준비/);
+  assert.equal(lobby.view('a').starting, false);
+});

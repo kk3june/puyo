@@ -18,7 +18,8 @@ export type Format = keyof typeof FORMATS;
 /** `team` is null while watching. In free-for-all a player's team is 0 ("in"). */
 export type Member = { key: string; name: string; team: Team | null; ready: boolean };
 /** What a guest sees: everyone in join order, which one is them, and whether a game is on. */
-export type LobbyView = { format: Format; members: Omit<Member, 'key'>[]; you: number; playing: boolean };
+/** `starting`: everyone is ready and the game begins on its own in a moment. */
+export type LobbyView = { format: Format; members: Omit<Member, 'key'>[]; you: number; playing: boolean; starting: boolean };
 
 export type LobbyMessage =
   | { t: 'hello'; name: string } // guest → host, first message on the channel
@@ -46,8 +47,8 @@ export function parseLobby(raw: unknown): LobbyMessage | null {
       case 'team': return validTeam(message.team) ? message : null;
       case 'full': return message;
       case 'lobby': {
-        const { format, members, you, playing } = message;
-        const ok = isFormat(format) && typeof playing === 'boolean' && Array.isArray(members) &&
+        const { format, members, you, playing, starting } = message;
+        const ok = isFormat(format) && typeof playing === 'boolean' && typeof starting === 'boolean' && Array.isArray(members) &&
           members.length >= 1 && members.length <= ROOM_SEATS && Number.isInteger(you) && you >= 0 && you < members.length &&
           members.every(member => typeof member?.name === 'string' && member.name.length <= NAME_MAX * 2 && validTeam(member.team) && typeof member.ready === 'boolean');
         return ok ? message : null;
@@ -74,6 +75,7 @@ export function canPick(format: Format, members: readonly { team: Team | null }[
 export class Lobby {
   format: Format = 'ffa';
   playing = false;
+  starting = false;
   readonly members: Member[];
   private joined = 1;
   constructor(hostName: string) {
@@ -100,6 +102,11 @@ export class Lobby {
   setReady(key: string, ready: boolean) {
     const member = this.find(key);
     if (member && member.key !== 'host' && member.team !== null) member.ready = ready;
+  }
+
+  /** After a game everyone confirms again, so the next one never starts by itself straight away. */
+  resetReady() {
+    for (const member of this.members) if (member.key !== 'host') member.ready = false;
   }
 
   /** Moves a member to a team, or to watching with null. Refused when that team is full. */
@@ -144,7 +151,7 @@ export class Lobby {
 
   view(key: string): LobbyView {
     return {
-      format: this.format, playing: this.playing,
+      format: this.format, playing: this.playing, starting: this.starting,
       members: this.members.map(({ name, team, ready }) => ({ name, team, ready })),
       you: Math.max(0, this.index(key)),
     };
