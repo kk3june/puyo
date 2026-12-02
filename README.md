@@ -65,7 +65,12 @@ http://localhost:3000 에서 실행됩니다. 환경변수가 없어도 게임�
 친구끼리 최대 6명이 개인전이나 팀전(2:2, 3:3, 2:2:2 등)으로 대전합니다. 랜덤 매칭은 없고 방 링크로만 들어옵니다.
 
 - **연결**: 방장 브라우저가 중심입니다. 손님(최대 5명)마다 방장과 P2P 연결을 하나씩 맺습니다. 서버(`/api/versus/room`, `supabase/migrations/202611260001_versus_rooms.sql`)는 방 코드와 손님별 연결 정보 교환만 맡습니다. 손님이 들어올 때마다 방장·손님 한 쌍의 매치 ID가 생기고, 이 ID로 1:1과 같은 offer/answer 교환과 TURN 자격증명 발급이 이뤄집니다.
-- **대기실**: 자리, 이름, 팀, 준비 상태는 방장 기기가 관리하고 P2P로 모두에게 보냅니다. 이름은 서버에 저장하지 않습니다(이 기기에만 저장, 최대 10자). 방장이 개인전/팀전을 고르고, 팀전에서는 각자 A·B·C 팀을 고릅니다. 2명 이상, 손님 모두 준비, 팀전이면 두 팀 이상일 때 시작할 수 있습니다. 게임 중에 들어온 사람은 다음 판부터 참가합니다.
+- **대기실**: 자리, 이름, 팀, 준비 상태는 방장 기기가 관리하고 P2P로 모두에게 보냅니다. 이름은 서버에 저장하지 않습니다(이 기기에만 저장, 최대 10자).
+  - 방장은 게임 방식(개인전, 2:2, 3:3, 2:2:2)만 고르고 시작을 누릅니다. 팀은 각자 직접 고릅니다.
+  - 팀마다 정원이 있습니다(2:2:2는 팀당 2명). 가득 찬 팀은 고를 수 없고, 누군가 **관전**으로 빠지면 자리가 비어 옮겨 갈 수 있습니다. 개인전은 참가 또는 관전입니다. 방장도 관전할 수 있습니다.
+  - 방식을 바꾸면 모두 다시 고릅니다(개인전은 모두 참가, 팀전은 모두 관전에서 시작). 팀을 옮기면 준비가 풀립니다.
+  - 시작 조건: 개인전은 참가자 2명 이상, 팀전은 모든 팀 정원이 찬 상태, 그리고 참가자 모두 준비. 게임 중에 들어온 사람은 다음 판부터 함께합니다.
+- **관전**: 관전자는 시작부터 방장이 보내는 확정 프레임을 그대로 따라가며 모든 보드를 봅니다. 보드를 탭하면 그 사람 보드를 크게 봅니다. 방장이 관전하면 방장 기기는 판정만 하고 모든 자리가 손님입니다.
 - **게임 화면**: 내 보드가 크게, 상대들은 미니 보드로 보입니다. 상대 미니 보드를 탭(또는 숫자키 1~5)하면 그 사람만 공격하고, 다시 탭(또는 0)하면 순차로 돌아갑니다. 내 공격 대상은 테두리로, 나를 노리는 사람은 ⚔로 표시합니다. 같은 팀은 선택할 수 없습니다.
 - **이탈**: 손님이 나가거나 연결이 끊기면(게임 중 30초 무응답 포함) 그 손님만 탈락 처리되고 나머지는 계속합니다. 탈락도 입력 기록(`forfeit`)에 남아 모두의 화면이 일치합니다. 방장이 나가면 방이 닫힙니다.
 - **한계**: 판정이 방장 기기에서 이뤄지므로 방장의 네트워크와 기기 성능이 모두에게 영향을 줍니다. 방장 이전 기능은 없습니다.
@@ -91,7 +96,7 @@ http://localhost:3000 에서 실행됩니다. 환경변수가 없어도 게임�
 4. 사용자 동의 후에만 스크립트를 로드합니다. 거절하면 GA 네트워크 요청을 만들지 않습니다. 광고 관련 동의와 Google Signals는 비활성화했습니다.
 5. 이벤트: `page_view`, `game_start`, `game_end`, `login_click`, `login`, `score_submit`, `leaderboard_view`. 점수, 연쇄, 게임 시간, 모드 등만 보내며 계정 ID/이메일/별명을 보내지 않습니다.
    - 1:1 대전: `versus_search`, `versus_invite`(`action`: create/share/copy/join), `versus_rematch`(새 판 시작, 호스트에서 기록), `versus_start`(`role`: host/guest, `mode`: random/invite, `route`: direct/relay), `versus_end`(`outcome`: win/loss/draw, `role`, `score`, `max_chain`, `duration`초, `rtt_ms`), `versus_error`(`reason`, `phase`, `role`). 매치 ID, 시드, 초대 코드, 상대 정보는 보내지 않습니다.
-   - 친구 방: `room_create`, `room_join`, `room_start`(`players`, `format`: ffa/teams), `room_end`(`players`, `format`, `role`, `outcome`, `place`, `score`, `max_chain`, `duration`, `rtt_ms`), `room_error`(`reason`, `phase`, `role`). 방 코드, 이름, 상대 정보는 보내지 않습니다.
+   - 친구 방: `room_create`, `room_join`, `room_start`(`players`, `watchers`, `format`: ffa/2v2/3v3/2v2v2), `room_end`(`players`, `format`, `role`: host/guest/watch, `outcome`, `place`, `score`, `max_chain`, `duration`, `rtt_ms`), `room_error`(`reason`, `phase`, `role`). 방 코드, 이름, 상대 정보는 보내지 않습니다.
    - `versus_error`의 `reason`: `matchmaking`(매칭 서버 오류), `signaling`(연결 정보 교환 실패), `peer_unreachable`(중계를 포함해 연결 경로를 찾지 못함), `opponent_left`, `disconnected`, `timeout`. `versus_start`는 연결이 성공한 뒤에 보내므로, 연결 실패율은 `peer_unreachable` ÷ (`versus_start` + `peer_unreachable`)로 봅니다. 중계 사용 비율은 `versus_start`의 `route`로 봅니다.
 6. 동의한 실제 브라우저에서 게임 종료 및 기록 저장 후 GA Realtime에서 확인합니다. DebugView는 Tag Assistant 등으로 디버그 모드를 켜고 확인할 수 있습니다.
 

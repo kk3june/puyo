@@ -72,31 +72,88 @@ test('three friends fill a room, play free-for-all, aim, and survive a leaver', 
   for (const context of contexts) await context.close();
 });
 
-test('team play: players pick teams and teammates cannot be targeted', async ({ browser }) => {
-  test.setTimeout(90_000);
-  const contexts = await Promise.all([0, 1, 2, 3].map(() => browser.newContext()));
+test('team play: players pick their own teams, full teams block, and a spectator watches', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all([0, 1, 2, 3, 4].map(() => browser.newContext()));
   const pages = await Promise.all(contexts.map(context => context.newPage()));
-  const [host, ...rest] = pages;
+  const [host, ann, bo, cy, dee] = pages;
   await host.goto('/room');
+  await host.getByLabel('내 이름').fill('방장');
   await host.getByRole('button', { name: '방 만들기' }).click();
   const code = (await host.locator('.invite-code').textContent())!.trim();
-  for (const page of rest) {
+  for (const [page, name] of [[ann, '애나'], [bo, '보'], [cy, '씨'], [dee, '디']] as const) {
     await page.goto(`/room?code=${code}`);
+    await page.getByLabel('내 이름').fill(name);
     await page.getByRole('button', { name: '참가하기' }).click();
     await expect(page.getByRole('heading', { name: '대기실' })).toBeVisible({ timeout: 20_000 });
   }
-  await expect(host.locator('.seat-list li:not([data-empty])')).toHaveCount(4);
-  await host.getByRole('group', { name: '게임 방식' }).getByRole('button', { name: '팀전' }).click();
-  // Seats alternate A/B: host A, 2 B, 3 A, 4 B. Make it host+2 vs 3+4.
-  await rest[0].getByRole('group', { name: '내 팀' }).getByRole('button', { name: 'A팀' }).click();
-  await rest[1].getByRole('group', { name: '내 팀' }).getByRole('button', { name: 'B팀' }).click();
-  await expect(host.locator('.seat-list .team-tag')).toHaveText(['A', 'A', 'B', 'B']);
-  for (const page of rest) await page.getByRole('button', { name: '준비', exact: true }).click();
+  await expect(host.locator('.seat-list li:not([data-empty])')).toHaveCount(5);
+  await host.getByRole('group', { name: '게임 방식' }).getByRole('button', { name: '2:2', exact: true }).click();
+  // Nobody is placed for them: everyone starts out watching and picks a team.
+  await expect(host.locator('.seat-list .team-tag')).toHaveText(['관전', '관전', '관전', '관전', '관전']);
+  await expect(ann.getByRole('button', { name: '준비', exact: true })).toHaveCount(0);
+  const place = (page: typeof host, label: RegExp) => page.getByRole('group', { name: '내 자리' }).getByRole('button', { name: label });
+  await place(host, /^A팀/).click();
+  await place(ann, /^A팀/).click();
+  await expect(place(bo, /^A팀/)).toHaveText('A팀 2/2');
+  await expect(place(bo, /^A팀/)).toBeDisabled();
+  await place(bo, /^B팀/).click();
+  await place(cy, /^B팀/).click();
+  await expect(place(dee, /^B팀/)).toBeDisabled();
+  await expect(host.getByText('참가자가 모두 준비하면 시작할 수 있어요.')).toBeVisible();
+  // Ann and Dee swap: Ann steps out to watch, freeing a seat on A.
+  await place(ann, /관전/).click();
+  await expect(place(dee, /^A팀/)).toBeEnabled();
+  await place(dee, /^A팀/).click();
+  await expect(place(ann, /^A팀/)).toBeDisabled();
+  await expect(host.locator('.seat-list .team-tag')).toHaveText(['A', '관전', 'B', 'B', 'A']);
+  for (const page of [bo, cy, dee]) await page.getByRole('button', { name: '준비', exact: true }).click();
+  await expect(host.getByRole('button', { name: /게임 시작/ })).toBeEnabled();
   await host.getByRole('button', { name: /게임 시작/ }).click();
-  for (const page of pages) await expect(page.locator('canvas[data-phase="playing"]')).toBeVisible({ timeout: 10_000 });
+
+  for (const page of [host, bo, cy, dee]) await expect(page.locator('canvas[data-phase="playing"]')).toBeVisible({ timeout: 10_000 });
   await expect(host.locator('.rival[data-ally]')).toHaveCount(1);
   await expect(host.locator('.rival[data-ally]')).toBeDisabled();
-  await expect(host.locator('.aim-status')).toContainText('순차 공격 → 플레이어3');
+  await expect(host.locator('.aim-status')).toContainText('순차 공격 → 보');
+  // The spectator sees all four boards and can pick which one to watch big.
+  await expect(ann.locator('canvas[data-phase="playing"]')).toBeVisible();
+  await expect(ann.locator('.aim-status')).toContainText('관전 중');
+  await expect(ann.locator('.rival')).toHaveCount(3);
+  await expect(ann.locator('.player-banner')).toContainText('방장');
+  await ann.locator('.rival', { hasText: '씨' }).click();
+  await expect(ann.locator('.player-banner')).toContainText('씨');
+  // The spectator follows the real game: the host's drops show up on its board.
+  await host.keyboard.press('Space');
+  await expect.poll(() => ann.locator('.rival', { hasText: '방장' }).locator('canvas').evaluate((el: HTMLCanvasElement) => {
+    const data = el.getContext('2d')!.getImageData(0, 500, 288, 76).data;
+    let bright = 0; for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] > 330) bright++;
+    return bright;
+  }), { timeout: 5000 }).toBeGreaterThan(0);
+  for (const context of contexts) await context.close();
+});
+
+test('the host can just watch while two guests play', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const contexts = await Promise.all([0, 1, 2].map(() => browser.newContext()));
+  const [host, ann, bo] = await Promise.all(contexts.map(context => context.newPage()));
+  await host.goto('/room');
+  await host.getByRole('button', { name: '방 만들기' }).click();
+  const code = (await host.locator('.invite-code').textContent())!.trim();
+  for (const page of [ann, bo]) {
+    await page.goto(`/room?code=${code}`);
+    await page.getByRole('button', { name: '참가하기' }).click();
+    await expect(page.getByRole('heading', { name: '대기실' })).toBeVisible({ timeout: 20_000 });
+    await page.getByRole('button', { name: '준비', exact: true }).click();
+  }
+  await host.getByRole('group', { name: '내 자리' }).getByRole('button', { name: '관전' }).click();
+  await host.getByRole('button', { name: /게임 시작/ }).click();
+  for (const page of [ann, bo]) await expect(page.locator('canvas[data-phase="playing"]')).toBeVisible({ timeout: 10_000 });
+  await expect(ann.locator('.rival')).toHaveCount(1);
+  await expect(host.locator('.aim-status')).toContainText('관전 중');
+  // Bo tops out; Ann wins, and the watching host saw it all.
+  for (let i = 0; i < 40 && await bo.locator('canvas[data-phase="playing"]').isVisible(); i++) { await bo.keyboard.press('Space'); await bo.waitForTimeout(400); }
+  await expect(ann.getByRole('heading', { name: '승리!' })).toBeVisible({ timeout: 20_000 });
+  await expect(host.getByRole('heading', { name: /승리/ })).toBeVisible();
   for (const context of contexts) await context.close();
 });
 

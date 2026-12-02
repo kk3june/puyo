@@ -12,7 +12,7 @@ import { advanceMatch, cloneMatch, createMatch, emptySlot, focusOn, isAim, ONE_O
 export type NetMessage =
   // The host starts every game, first and rematch, with the seed all boards
   // use. Multiplayer starts also tell each guest its seat and the teams.
-  | { t: 'start'; countdown: number; seed: number; side?: Side; teams?: Team[]; names?: string[] }
+  | { t: 'start'; countdown: number; seed: number; side?: Side; teams?: Team[]; names?: string[]; watch?: true }
   | { t: 'rematch' }
   | { t: 'input'; seq: number; tick: number; action: VersusAction }
   // acks[seat] is the last input sequence the host took from that guest.
@@ -54,8 +54,10 @@ export function parseMessage(raw: unknown): NetMessage | null {
     const message = JSON.parse(raw) as NetMessage;
     switch (message?.t) {
       case 'start': {
-        const seat = message.side === undefined && message.teams === undefined ||
-          validTeams(message.teams) && Number.isInteger(message.side) && message.side! >= 1 && message.side! < message.teams.length;
+        const seat = message.side === undefined && message.teams === undefined && message.watch === undefined ||
+          validTeams(message.teams) && (message.watch === true
+            ? message.side === undefined
+            : message.watch === undefined && Number.isInteger(message.side) && message.side! >= 0 && message.side! < message.teams.length);
         const names = message.names === undefined || Array.isArray(message.names) && message.names.length === message.teams?.length && message.names.every(name => typeof name === 'string' && name.length <= 20);
         return seat && names && Number.isFinite(message.countdown) && Number.isInteger(message.seed) && message.seed >= 1 && message.seed <= 0xffffffff ? message : null;
       }
@@ -88,8 +90,11 @@ function aimAction(match: VersusMatch, side: Side, target: Side | null): AimActi
   return valid ? focusOn(target) : null;
 }
 
+/**
+ * Runs the real match. The host normally plays seat 0; with `side` null the
+ * host only watches and every seat is a guest.
+ */
 export class HostSession {
-  readonly side = 0;
   readonly match: VersusMatch;
   readonly log: VersusInput[] = [];
   private readonly rtts: number[];
@@ -99,7 +104,7 @@ export class HostSession {
   private readonly acks: number[];
   private outbox: VersusInput[] = [];
   private lastFrame = 0;
-  constructor(seed: number, private readonly send: HostSend, teams: readonly Team[] = ONE_ON_ONE) {
+  constructor(seed: number, private readonly send: HostSend, teams: readonly Team[] = ONE_ON_ONE, readonly side: Side | null = 0) {
     this.match = createMatch(seed, teams);
     this.remote = teams.map(() => []);
     this.acks = teams.map(() => 0);
@@ -107,26 +112,26 @@ export class HostSession {
   }
   get view() { return this.match; }
   /** The slowest guest's round trip, in ms. */
-  get rtt() { return Math.max(...this.rtts); }
+  get rtt() { return Math.max(0, ...this.rtts.filter((_, seat) => seat !== this.side)); }
   rttOf(side: Side) { return this.rtts[side] ?? 0; }
   ping(now: number) { this.send({ t: 'ping', at: now }); }
 
-  input(action: Action) { return enqueue(this.local, action, this.match, 0); }
+  input(action: Action) { return this.side !== null && enqueue(this.local, action, this.match, this.side); }
   /** Focus attacks on a seat, or null to cycle through opponents. */
   aim(target: Side | null) {
-    const action = aimAction(this.match, 0, target);
+    const action = this.side === null ? null : aimAction(this.match, this.side, target);
     if (action) this.aiming = action;
     return !!action;
   }
 
   /** A guest left: they are eliminated on the next tick, ahead of anything they still had queued. */
   forfeit(side: Side) {
-    if (side < 1 || side >= this.match.games.length || this.match.out[side] !== null) return;
+    if (side === this.side || side < 0 || side >= this.match.games.length || this.match.out[side] !== null) return;
     this.remote[side] = [{ tick: 0, action: 'forfeit' }];
   }
 
   receive(message: NetMessage, now = 0, from: Side = 1) {
-    if (!Number.isInteger(from) || from < 1 || from >= this.match.games.length) return;
+    if (!Number.isInteger(from) || from < 0 || from >= this.match.games.length || from === this.side) return;
     if (message.t === 'ping') { this.send({ t: 'pong', at: message.at }, from); return; }
     if (message.t === 'pong') { this.rtts[from] = Math.max(0, now - message.at); return; }
     if (message.t !== 'input' || message.seq <= this.acks[from]) return;
@@ -139,11 +144,15 @@ export class HostSession {
     if (match.ended) return;
     const tick = match.tick + 1;
     const slot = emptySlot(match);
-    if (match.games[0].motion) this.local = [];
-    slot[0] = this.aiming ?? (match.games[0].motion ? undefined : this.local.shift());
-    this.aiming = null;
+    if (this.side !== null) {
+      const motion = match.games[this.side].motion;
+      if (motion) this.local = [];
+      slot[this.side] = this.aiming ?? (motion ? undefined : this.local.shift());
+      this.aiming = null;
+    }
     // A late guest input is applied on the first tick the host can still use.
-    for (let side = 1; side < slot.length; side++) {
+    for (let side = 0; side < slot.length; side++) {
+      if (side === this.side) continue;
       const queue = this.remote[side];
       if (queue[0] && queue[0].tick <= tick) slot[side] = queue.shift()!.action;
     }
@@ -166,7 +175,7 @@ export class GuestSession {
   private pending: { seq: number; tick: number; action: VersusAction }[] = [];
   private seq = 0;
   constructor(seed: number, private readonly send: Send, readonly side: Side = 1, teams: readonly Team[] = ONE_ON_ONE) {
-    if (!Number.isInteger(side) || side < 1 || side >= teams.length) throw new Error('Invalid guest seat');
+    if (!Number.isInteger(side) || side < 0 || side >= teams.length) throw new Error('Invalid guest seat');
     this.confirmed = createMatch(seed, teams);
     this.view = cloneMatch(this.confirmed);
   }
@@ -227,5 +236,33 @@ export class GuestSession {
     advanceMatch(this.view, slot);
     // Only the host decides a winner; never show a predicted result.
     if (this.view.ended && !this.confirmed.ended) this.rebuild(this.view.tick - 1);
+  }
+}
+
+/** Follows the host's confirmed frames without a seat: no inputs, no prediction. */
+export class SpectatorSession {
+  readonly side = null;
+  rtt = 0;
+  view: VersusMatch;
+  readonly stalled = false;
+  constructor(seed: number, private readonly send: Send, teams: readonly Team[]) {
+    this.view = createMatch(seed, teams);
+  }
+  get confirmed() { return this.view; }
+  ping(now: number) { this.send({ t: 'ping', at: now }); }
+  input() { return false; }
+  aim() { return false; }
+  step() {}
+  receive(message: NetMessage, now = 0) {
+    if (message.t === 'ping') { this.send({ t: 'pong', at: message.at }); return; }
+    if (message.t === 'pong') { this.rtt = Math.max(0, now - message.at); return; }
+    if (message.t !== 'frame' || message.tick <= this.view.tick) return;
+    const byTick = new Map<number, VersusInput[]>();
+    for (const input of message.inputs) byTick.set(input.tick, [...(byTick.get(input.tick) ?? []), input]);
+    while (this.view.tick < message.tick && !this.view.ended) {
+      const slot = emptySlot(this.view);
+      for (const input of byTick.get(this.view.tick + 1) ?? []) if (input.side < slot.length) slot[input.side] = input.action;
+      advanceMatch(this.view, slot);
+    }
   }
 }

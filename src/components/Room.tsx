@@ -2,12 +2,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TICK_MS, type Action } from '@/lib/game';
 import { GameRenderer, presentation } from '@/lib/game-renderer';
-import { catchUp, GuestSession, HostSession, parseMessage, type NetMessage } from '@/lib/netplay';
+import { catchUp, GuestSession, HostSession, parseMessage, SpectatorSession, type NetMessage } from '@/lib/netplay';
 import { track } from '@/lib/analytics';
 import { closeRoom, connectPeer, createRoom, joinRoom, PeerUnreachable, pollRoom } from '@/lib/versus-client';
 import { INVITE_PATTERN } from '@/lib/versus-invite';
 import { aimedAt, createMatch, focusing, pendingGarbage, targetOf, teamOf, type Side, type VersusMatch } from '@/lib/versus';
-import { cleanName, Lobby, NAME_MAX, parseLobby, ROOM_SEATS, TEAM_NAMES, type Format, type LobbyMessage, type LobbyView } from '@/lib/lobby';
+import { canPick, cleanName, FORMATS, Lobby, NAME_MAX, parseLobby, ROOM_SEATS, TEAM_NAMES, teamCount, type Format, type LobbyMessage, type LobbyView } from '@/lib/lobby';
 import { useGameControls } from './useGameControls';
 import { ControlModeToggle, useControlMode, usePlayViewport } from './ControlMode';
 
@@ -18,7 +18,9 @@ import { ControlModeToggle, useControlMode, usePlayViewport } from './ControlMod
 type Phase = 'idle' | 'creating' | 'joining' | 'lobby' | 'countdown' | 'playing' | 'done' | 'error';
 type Status = { view: VersusMatch; rtt: number; stalled: boolean };
 type Guest = { key: string; channel: RTCDataChannel; peer: RTCPeerConnection; heard: number };
-type Game = { side: Side; names: string[]; format: Format };
+// `side` is the player's seat, or null when watching; `watch` is the seat shown big.
+type Game = { side: Side | null; watch: Side; names: string[]; format: Format };
+type Session = HostSession | GuestSession | SpectatorSession;
 const COUNTDOWN_MS = 3000;
 const PING_MS = 1000;
 const POLL_MS = 1500;
@@ -70,17 +72,19 @@ export default function Room() {
   const renderers = useRef<GameRenderer[]>([]);
   const [controlMode, setControlMode] = useControlMode();
   const abort = useRef<AbortController | null>(null);
-  const session = useRef<HostSession | GuestSession | null>(null);
+  const session = useRef<Session | null>(null);
   const phaseRef = useRef<Phase>('idle');
   const startAt = useRef(0);
   // Host only
   const lobby = useRef<Lobby | null>(null);
   const guests = useRef(new Map<string, Guest>());
   const seats = useRef<string[]>([]);
+  const watchers = useRef<string[]>([]);
   const dropped = useRef<string[]>([]);
   // Guest only
   const host = useRef<{ channel: RTCDataChannel; peer: RTCPeerConnection } | null>(null);
   const hostHeard = useRef(0);
+  const lobbyRef = useRef<LobbyView | null>(null);
 
   const [phase, setPhaseState] = useState<Phase>('idle');
   const [isHost, setIsHost] = useState(false);
@@ -88,7 +92,7 @@ export default function Room() {
   const [incoming, setIncoming] = useState('');
   const [name, setName] = useState('');
   const [view, setLobbyView] = useState<LobbyView | null>(null);
-  const [game, setGame] = useState<Game>({ side: 0, names: [], format: 'ffa' });
+  const [game, setGame] = useState<Game>({ side: 0, watch: 0, names: [], format: 'ffa' });
   const [status, setStatus] = useState<Status>(EMPTY);
   const [countdown, setCountdown] = useState(3);
   const [error, setError] = useState('');
@@ -106,7 +110,7 @@ export default function Room() {
     guests.current.clear();
     if (host.current) { sendOn(host.current.channel, { t: 'leave' }); host.current.channel.close(); host.current.peer.close(); host.current = null; }
     if (lobby.current && codeRef.current) closeRoom(codeRef.current);
-    lobby.current = null; session.current = null; seats.current = []; dropped.current = [];
+    lobby.current = null; session.current = null; seats.current = []; watchers.current = []; dropped.current = [];
   }, []);
   const codeRef = useRef('');
   const fail = useCallback((message: string, reason: string) => {
@@ -129,7 +133,7 @@ export default function Room() {
     try { localStorage.setItem(NAME_KEY, cleanName(value)); } catch {}
   }
 
-  const begin = useCallback((current: HostSession | GuestSession, next: Game) => {
+  const begin = useCallback((current: Session, next: Game) => {
     session.current = current;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     renderers.current = current.view.games.map(() => new GameRenderer(reduced));
@@ -159,14 +163,17 @@ export default function Room() {
     const room = lobby.current;
     const name = room?.find(key)?.name;
     room?.leave(key);
+    watchers.current = watchers.current.filter(other => other !== key);
     const seat = seats.current.indexOf(key);
-    if (seat > 0 && session.current instanceof HostSession && !session.current.match.ended) session.current.forfeit(seat);
+    if (seat >= 0 && session.current instanceof HostSession && !session.current.match.ended) session.current.forfeit(seat);
     if (name) setNotice(`${name}님이 ${why}`);
     publish();
   }, [publish]);
 
   const hostSend = useCallback((message: NetMessage, to?: Side) => {
-    seats.current.forEach((key, seat) => { if (seat > 0 && (to === undefined || to === seat)) sendOn(guests.current.get(key)?.channel, message); });
+    // Watchers get the broadcast frames too; replies go to one seat.
+    seats.current.forEach((key, seat) => { if (key !== 'host' && (to === undefined || to === seat)) sendOn(guests.current.get(key)?.channel, message); });
+    if (to === undefined) for (const key of watchers.current) sendOn(guests.current.get(key)?.channel, message);
   }, []);
 
   const welcome = useCallback(async (matchId: string, signal: AbortSignal) => {
@@ -195,7 +202,7 @@ export default function Room() {
         if (!message) return;
         if (message.t === 'leave') { removeGuest(matchId, '나갔어요.'); return; }
         const seat = seats.current.indexOf(matchId);
-        if (seat > 0) session.current?.receive(message, performance.now(), seat);
+        if (seat >= 0 && session.current instanceof HostSession) session.current.receive(message, performance.now(), seat);
         else if (message.t === 'ping') sendOn(channel, { t: 'pong', at: message.at });
       });
       channel.addEventListener('close', () => removeGuest(matchId, '연결이 끊겼어요.'));
@@ -235,18 +242,21 @@ export default function Room() {
   function startGame() {
     const room = lobby.current;
     if (!room || room.blocker()) return;
-    const seed = randomSeed(), teams = room.teams(), names = room.members.map(member => member.name);
-    seats.current = room.members.map(member => member.key);
-    seats.current.forEach((key, side) => { if (side > 0) sendOn(guests.current.get(key)?.channel, { t: 'start', countdown: COUNTDOWN_MS, seed, side, teams, names }); });
+    const seed = randomSeed(), teams = room.teams(), players = room.players(), names = players.map(member => member.name);
+    seats.current = players.map(member => member.key);
+    watchers.current = room.members.filter(member => member.team === null && member.key !== 'host').map(member => member.key);
+    seats.current.forEach((key, side) => { if (key !== 'host') sendOn(guests.current.get(key)?.channel, { t: 'start', countdown: COUNTDOWN_MS, seed, side, teams, names }); });
+    for (const key of watchers.current) sendOn(guests.current.get(key)?.channel, { t: 'start', countdown: COUNTDOWN_MS, seed, teams, names, watch: true });
     room.playing = true;
     publish();
-    track('room_start', { players: teams.length, format: room.format });
-    begin(new HostSession(seed, hostSend, teams), { side: 0, names, format: room.format });
+    track('room_start', { players: teams.length, format: room.format, watchers: room.members.length - teams.length });
+    const mine = seats.current.indexOf('host');
+    begin(new HostSession(seed, hostSend, teams, mine < 0 ? null : mine), { side: mine < 0 ? null : mine, watch: Math.max(0, mine), names, format: room.format });
   }
   function backToLobby() {
     const room = lobby.current;
     if (!room) return;
-    room.playing = false; seats.current = []; session.current = null;
+    room.playing = false; seats.current = []; watchers.current = []; session.current = null;
     publish(); setPhase('lobby');
   }
   function setFormat(format: Format) { lobby.current?.setFormat(format); publish(); }
@@ -270,18 +280,19 @@ export default function Room() {
         if (said?.t === 'full') { fail('방이 가득 찼어요. 최대 6명까지 함께할 수 있어요.', 'full'); return; }
         if (said?.t === 'lobby') {
           const { t: _, ...next } = said;
+          lobbyRef.current = next;
           setLobbyView(next);
           if (phaseRef.current === 'joining' || (phaseRef.current === 'done' && !next.playing)) setPhase('lobby');
           return;
         }
         const message = parseMessage(event.data);
         if (!message) return;
-        if (message.t === 'start' && message.side !== undefined && message.teams) {
+        if (message.t === 'start' && message.teams) {
           const send = (out: NetMessage) => sendOn(channel, out);
-          begin(new GuestSession(message.seed, send, message.side, message.teams), {
-            side: message.side, names: message.names ?? message.teams.map((_, seat) => `플레이어${seat + 1}`),
-            format: new Set(message.teams).size === message.teams.length ? 'ffa' : 'teams',
-          });
+          const names = message.names ?? message.teams.map((_, seat) => `플레이어${seat + 1}`);
+          const format = lobbyRef.current?.format ?? 'ffa';
+          if (message.watch) begin(new SpectatorSession(message.seed, send, message.teams), { side: null, watch: 0, names, format });
+          else if (message.side !== undefined) begin(new GuestSession(message.seed, send, message.side, message.teams), { side: message.side, watch: message.side, names, format });
         }
         else if (message.t === 'leave') fail('방장이 방을 닫았어요.', 'host_left');
         else session.current?.receive(message, performance.now());
@@ -294,7 +305,7 @@ export default function Room() {
     }
   }
   const tell = (message: LobbyMessage) => sendOn(host.current?.channel, message);
-  function pickTeam(team: number) {
+  function pickTeam(team: number | null) {
     if (isHost) { lobby.current?.setTeam('host', team); publish(); }
     else tell({ t: 'team', team });
   }
@@ -310,10 +321,13 @@ export default function Room() {
   // ---- play -----------------------------------------------------------------
   const input = useCallback((action: Action) => phaseRef.current === 'playing' && !!session.current?.input(action), []);
   const { press, boardPointer } = useGameControls(input, phase === 'playing', controlMode === 'gesture');
+  // Players aim at a rival; watchers switch which board is shown big.
   const aim = useCallback((seat: Side | null) => {
     const current = session.current;
-    if (!current || !['countdown', 'playing'].includes(phaseRef.current)) return;
+    if (!current) return;
     const side = gameRef.current.side;
+    if (side === null) { const watch = seat; if (watch !== null) setGame(game => ({ ...game, watch })); return; }
+    if (!['countdown', 'playing'].includes(phaseRef.current)) return;
     if (seat !== null && focusing(current.view, side) && targetOf(current.view, side) === seat) seat = null;
     current.aim(seat);
   }, []);
@@ -327,7 +341,8 @@ export default function Room() {
       if (event.target instanceof HTMLInputElement || !/^[0-5]$/.test(event.key)) return;
       const current = session.current;
       if (!current) return;
-      const rivals = current.view.games.map((_, seat) => seat).filter(seat => seat !== gameRef.current.side);
+      const { side, watch } = gameRef.current;
+      const rivals = current.view.games.map((_, seat) => seat).filter(seat => seat !== (side ?? watch));
       const index = Number(event.key);
       if (index === 0) current.aim(null);
       else if (rivals[index - 1] !== undefined) aim(rivals[index - 1]);
@@ -354,7 +369,7 @@ export default function Room() {
         if (now - lastPing > PING_MS) {
           lastPing = now; current.ping(now);
           if (current instanceof HostSession) {
-            for (const key of seats.current.slice(1)) {
+            for (const key of seats.current.filter(key => key !== 'host')) {
               const guest = guests.current.get(key);
               if (guest && now - guest.heard > GUEST_SILENCE_MS) removeGuest(key, '응답이 없어 탈락했어요.');
             }
@@ -374,7 +389,8 @@ export default function Room() {
       }
       if (view.ended && painters.every(painter => painter.remaining(now) === 0)) {
         const { side, format } = gameRef.current;
-        track('room_end', { players: view.games.length, format, role: side === 0 ? 'host' : 'guest',
+        if (side === null) track('room_end', { players: view.games.length, format, role: 'watch', duration: Math.round(view.tick * TICK_MS / 1000) });
+        else track('room_end', { players: view.games.length, format, role: current instanceof HostSession ? 'host' : 'guest',
           outcome: view.winner === null ? 'draw' : view.winner === teamOf(view, side) ? 'win' : 'loss', place: placeOf(view, side),
           max_chain: view.games[side].maxChain, score: view.games[side].score, duration: Math.round(view.tick * TICK_MS / 1000), rtt_ms: Math.round(current.rtt) });
         setPhase('done'); return;
@@ -395,35 +411,47 @@ export default function Room() {
   // ---- render ---------------------------------------------------------------
   const inGame = ['countdown', 'playing', 'done'].includes(phase) && session.current !== null;
   const match = status.view;
+  const watching = inGame && game.side === null;
   const side = inGame ? game.side : 0;
+  // The big board: your own, or whoever a watcher picked.
+  const shown = inGame ? game.side ?? Math.min(game.watch, match.games.length - 1) : 0;
   const me = view?.members[view.you];
   const blocker = isHost ? lobby.current?.blocker() ?? null : null;
-  const teamPlay = inGame ? game.format === 'teams' : view?.format === 'teams';
-  const rivals = inGame ? match.games.map((_, seat) => seat).filter(seat => seat !== side) : [];
-  const target = inGame ? targetOf(match, side) : null;
-  const focused = inGame && focusing(match, side);
-  const hunters = inGame ? aimedAt(match, side) : [];
+  const format: Format = inGame ? game.format : view?.format ?? 'ffa';
+  const teamPlay = format !== 'ffa';
+  const rivals = inGame ? match.games.map((_, seat) => seat).filter(seat => seat !== shown) : [];
+  const target = inGame && side !== null ? targetOf(match, side) : null;
+  const focused = inGame && side !== null && focusing(match, side);
+  const hunters = inGame && side !== null ? aimedAt(match, side) : [];
   const nameOf = (seat: Side) => game.names[seat] ?? `플레이어${seat + 1}`;
-  const out = inGame && match.out[side] !== null;
-  const outcome = match.winner === null ? '무승부' : match.winner === teamOf(match, side) ? '승리!' : teamPlay ? '패배' : `${placeOf(match, side)}위`;
+  const out = inGame && side !== null && match.out[side] !== null;
   const winners = match.winner === null ? [] : match.games.map((_, seat) => seat).filter(seat => teamOf(match, seat) === match.winner);
-  const mine = presentation(match.games[side]);
-  const teamTag = (team: number) => <span className={`team-tag team-${team}`}>{TEAM_NAMES[team]}</span>;
+  const winnerName = winners.length ? teamPlay ? `${TEAM_NAMES[teamOf(match, winners[0])]}팀` : nameOf(winners[0]) : '';
+  const outcome = side === null ? (winners.length ? `${winnerName} 승리` : '무승부')
+    : match.winner === null ? '무승부' : match.winner === teamOf(match, side) ? '승리!' : teamPlay ? '패배' : `${placeOf(match, side)}위`;
+  const big = presentation(match.games[shown]);
+  const teamTag = (team: number | null) => team === null
+    ? <span className="team-tag watch">관전</span>
+    : <span className={`team-tag team-${team}`}>{TEAM_NAMES[team]}</span>;
 
+  // Where I stand: a team (or "in" for free-for-all), or watching. Full teams are greyed out.
+  const places = view ? [...(teamPlay ? TEAM_NAMES.slice(0, FORMATS[view.format].teams).map((label, team) => ({ team: team as number | null, label: `${label}팀 ${teamCount(view.members, team)}/${FORMATS[view.format].size}` })) : [{ team: 0 as number | null, label: '참가' }]), { team: null, label: '관전' }] : [];
   const lobbyPanel = view && <>
     <span className="overlay-eyebrow">ROOM {code}</span>
     <h2>{view.playing && !isHost ? '게임 진행 중' : '대기실'}</h2>
     {isHost && <><strong className="invite-code" aria-label={`방 코드 ${code.split('').join(' ')}`}>{code}</strong>
       <div className="overlay-actions">{canShare && <button className="button primary" onClick={shareLink}>공유하기</button>}<button className={`button${canShare ? '' : ' primary'}`} onClick={copyLink}>{copied ? '복사됨 ✓' : '링크 복사'}</button></div></>}
     {isHost
-      ? <div className="segmented" role="group" aria-label="게임 방식">{(['ffa', 'teams'] as const).map(format => <button key={format} type="button" aria-pressed={view.format === format} onClick={() => setFormat(format)}>{format === 'ffa' ? '개인전' : '팀전'}</button>)}</div>
-      : <p>{view.format === 'ffa' ? '개인전' : '팀전'} · {view.members.length}명</p>}
-    {view.format === 'teams' && <div className="segmented" role="group" aria-label="내 팀">{TEAM_NAMES.map((label, team) => <button key={label} type="button" aria-pressed={me?.team === team} onClick={() => pickTeam(team)}>{label}팀</button>)}</div>}
+      ? <div className="segmented" role="group" aria-label="게임 방식">{(Object.keys(FORMATS) as Format[]).map(option => <button key={option} type="button" aria-pressed={view.format === option} onClick={() => setFormat(option)}>{FORMATS[option].label}</button>)}</div>
+      : <p>{FORMATS[view.format].label} · {view.members.length}명</p>}
+    <div className="segmented places" role="group" aria-label="내 자리">{places.map(({ team, label }) => <button key={label} type="button" aria-pressed={me?.team === team} disabled={!canPick(view.format, view.members, view.you, team)} onClick={() => pickTeam(team)}>{label}</button>)}</div>
     {isHost
-      ? <><button className="button primary start" onClick={startGame} disabled={!!blocker}>{view.playing ? '새 게임 시작' : '게임 시작'} <span>▶</span></button><small>{blocker ?? `${view.members.length}명이 함께해요.`}</small></>
+      ? <><button className="button primary start" onClick={startGame} disabled={!!blocker}>{view.playing ? '새 게임 시작' : '게임 시작'} <span>▶</span></button><small>{blocker ?? `${lobby.current?.players().length ?? 0}명이 플레이해요.`}</small></>
       : view.playing
         ? <small>이번 판이 끝나면 함께할 수 있어요.</small>
-        : <><button className={`button start${me?.ready ? '' : ' primary'}`} onClick={() => tell({ t: 'ready', ready: !me?.ready })}>{me?.ready ? '준비 취소' : '준비'}</button><small>{me?.ready ? '방장이 시작하면 바로 게임이 열려요.' : '준비를 누르면 방장이 시작할 수 있어요.'}</small></>}
+        : me?.team === null
+          ? <small>{teamPlay ? '팀을 고르면 플레이, 그대로 두면 관전해요.' : '관전으로 들어가요.'}</small>
+          : <><button className={`button start${me?.ready ? '' : ' primary'}`} onClick={() => tell({ t: 'ready', ready: !me?.ready })}>{me?.ready ? '준비 취소' : '준비'}</button><small>{me?.ready ? '방장이 시작하면 바로 게임이 열려요.' : '준비를 누르면 방장이 시작할 수 있어요.'}</small></>}
     <button className="text-button overlay-link" onClick={leave}>{isHost ? '방 닫기' : '나가기'}</button>
   </>;
 
@@ -433,15 +461,15 @@ export default function Room() {
       <a className="button account" href="/versus">← 1:1 대전</a>
     </header>
     <main>
-      <section ref={card} className="game-card versus-card room-card" data-play={running ? 'on' : undefined} data-controls={controlMode} data-rivals={inGame ? rivals.length : 0} aria-label="친구 대전 방">
-        <div className="card-heading"><div><span className="player-chip">{inGame ? match.games.length : view?.members.length ?? 1}P</span><span className="live-dot" /> {teamPlay ? 'TEAM BATTLE' : 'FREE FOR ALL'}</div><div className="heading-tools"><span className="mode-badge">친선전</span><ControlModeToggle mode={controlMode} onChange={setControlMode} disabled={running} /></div></div>
+      <section ref={card} className="game-card versus-card room-card" data-play={running && !watching ? 'on' : undefined} data-controls={watching ? 'gesture' : controlMode} data-rivals={inGame ? rivals.length : 0} aria-label="친구 대전 방">
+        <div className="card-heading"><div><span className="player-chip">{inGame ? match.games.length : view?.members.length ?? 1}P</span><span className="live-dot" /> {teamPlay ? `TEAM ${FORMATS[format].label}` : 'FREE FOR ALL'}{watching && ' · 관전'}</div><div className="heading-tools"><span className="mode-badge">친선전</span><ControlModeToggle mode={controlMode} onChange={setControlMode} disabled={running} /></div></div>
         <div className="versus-layout" {...boardPointer}>
           <div className="versus-main">
-            <GarbageMeter count={inGame ? pendingGarbage(match, side) : 0} label="내" />
-            <div className="board-slot"><div className="board-unit"><div className="playfield"><canvas ref={element => { boards.current[side] = element; }} width={288} height={576} data-phase={phase} aria-label="내 게임판. 방향키로 이동 및 회전, 스페이스로 바로 놓기, 숫자키로 공격 대상 선택." />
+            <GarbageMeter count={inGame ? pendingGarbage(match, shown) : 0} label={watching ? nameOf(shown) : '내'} />
+            <div className="board-slot"><div className="board-unit"><div className="playfield"><canvas ref={element => { boards.current[shown] = element; }} width={288} height={576} data-phase={phase} aria-label={watching ? `${nameOf(shown)}의 게임판` : '내 게임판. 방향키로 이동 및 회전, 스페이스로 바로 놓기, 숫자키로 공격 대상 선택.'} />
               {(phase !== 'playing' || out) && <div className="board-overlay" role="status">
                 {phase === 'idle' && <><div className="overlay-blobs"><Blob color={1}/><Blob color={2}/><Blob color={3}/></div><span className="overlay-eyebrow">FRIENDS ROOM</span><h2>{incoming ? '친구의 방' : '친구들과 대전'}</h2>
-                  <p>{incoming ? <>방 코드 <b className="invite-inline">{incoming}</b></> : <>최대 6명 · 개인전 또는 팀전</>}</p>
+                  <p>{incoming ? <>방 코드 <b className="invite-inline">{incoming}</b></> : <>최대 6명 · 개인전 또는 팀전 · 관전</>}</p>
                   <label className="name-field"><span>내 이름</span><input value={name} maxLength={NAME_MAX} placeholder="비우면 자동으로 정해져요" onChange={event => saveName(event.target.value)} /></label>
                   {incoming
                     ? <><button className="button primary start" onClick={enterRoom}>참가하기 <span>▶</span></button><button className="text-button overlay-link" onClick={() => { setIncoming(''); history.replaceState(null, '', '/room'); }}>내 방 만들기</button></>
@@ -449,29 +477,29 @@ export default function Room() {
                   <small>친선전 · 기록은 저장되지 않아요</small></>}
                 {(phase === 'creating' || phase === 'joining') && <><span className="overlay-eyebrow">CONNECTING</span><h2>{phase === 'creating' ? '방을 여는 중…' : '방에 들어가는 중…'}</h2><p>{phase === 'joining' && '방장 기기와 연결하고 있어요.'}</p><div className="versus-spinner" aria-hidden="true"><Blob color={3} tiny/><Blob color={4} tiny/></div><button className="button start" onClick={leave}>취소</button></>}
                 {phase === 'lobby' && lobbyPanel}
-                {phase === 'countdown' && <><span className="overlay-eyebrow">GET READY</span><strong className="countdown">{countdown}</strong><small>상대를 탭하면 그 사람만 공격해요</small></>}
+                {phase === 'countdown' && <><span className="overlay-eyebrow">{watching ? 'WATCHING' : 'GET READY'}</span><strong className="countdown">{countdown}</strong><small>{watching ? '보드를 탭하면 크게 볼 수 있어요' : '상대를 탭하면 그 사람만 공격해요'}</small></>}
                 {phase === 'playing' && out && <><span className="overlay-eyebrow">KNOCKED OUT</span><h2>탈락</h2><p>남은 플레이어의 대전을 지켜보세요.</p></>}
                 {phase === 'done' && <><span className="overlay-eyebrow">GAME OVER</span><h2>{outcome}</h2>
-                  <p>{winners.length ? <>{teamPlay ? `${TEAM_NAMES[teamOf(match, winners[0])]}팀` : nameOf(winners[0])} 승리</> : '모두 함께 쓰러졌어요'}<br/>최대 {match.games[side].maxChain}연쇄 · 점수 {number(match.games[side].score)}</p>
+                  <p>{side === null ? <>{nameOf(shown)} · 최대 {match.games[shown].maxChain}연쇄 · 점수 {number(match.games[shown].score)}</> : <>{winners.length ? `${winnerName} 승리` : '모두 함께 쓰러졌어요'}<br/>최대 {match.games[side].maxChain}연쇄 · 점수 {number(match.games[side].score)}</>}</p>
                   {isHost
                     ? <><button className="button primary start" onClick={() => { backToLobby(); startGame(); }} disabled={!!blocker}>한 판 더 <span>↻</span></button><button className="button start" onClick={backToLobby}>대기실로</button>{blocker && <small>{blocker}</small>}</>
                     : <small>방장이 다음 판을 준비하고 있어요.</small>}
                   <button className="text-button overlay-link" onClick={leave}>{isHost ? '방 닫기' : '나가기'}</button></>}
                 {phase === 'error' && <><span className="overlay-eyebrow">DISCONNECTED</span><h2>대전 종료</h2><p>{error}</p><button className="button primary start" onClick={() => { setPhase('idle'); }}>처음으로 <span>↻</span></button></>}
               </div>}
-            </div><div className="player-banner"><span>{inGame ? nameOf(side) : 'YOU'}</span><strong>{number(mine.score)}</strong><span className="player-star" aria-hidden="true">{mine.chain > 0 ? `${mine.chain} CHAIN` : '★'}</span></div></div></div>
+            </div><div className="player-banner"><span>{inGame ? nameOf(shown) : 'YOU'}</span><strong>{number(big.score)}</strong><span className="player-star" aria-hidden="true">{big.chain > 0 ? `${big.chain} CHAIN` : '★'}</span></div></div></div>
           </div>
-          <aside className="versus-side room-side" aria-label={inGame ? '상대 보드' : '참가자'}>
+          <aside className="versus-side room-side" aria-label={inGame ? (watching ? '다른 보드' : '상대 보드') : '참가자'}>
             {inGame
               ? <>
-                <div className="aim-status">{focused ? <>지정 공격 → <b>{nameOf(target!)}</b></> : <>순차 공격 → <b>{target !== null ? nameOf(target) : '-'}</b></>}{focused && <button className="text-button" onClick={() => session.current?.aim(null)}>순차로</button>}</div>
+                <div className="aim-status">{watching ? <>관전 중 · 보드를 탭하면 크게 봐요</> : focused ? <>지정 공격 → <b>{nameOf(target!)}</b></> : <>순차 공격 → <b>{target !== null ? nameOf(target) : '-'}</b></>}{focused && <button className="text-button" onClick={() => session.current?.aim(null)}>순차로</button>}</div>
                 <div className="rivals">
                   {rivals.map((seat, index) => {
-                    const ally = teamOf(match, seat) === teamOf(match, side);
+                    const ally = side !== null && teamOf(match, seat) === teamOf(match, side);
                     const gone = match.out[seat] !== null;
+                    const label = `${nameOf(seat)}${ally ? ' (같은 팀)' : ''}${gone ? ' 탈락' : ''}${seat === target ? ' · 내 공격 대상' : ''}${hunters.includes(seat) ? ' · 나를 노리는 중' : ''}${watching ? ' · 크게 보기' : ''}. 숫자키 ${index + 1}`;
                     return <button key={seat} type="button" className="rival" data-target={seat === target ? (focused ? 'focus' : 'next') : undefined} data-out={gone || undefined} data-ally={ally || undefined}
-                      disabled={ally || gone || phase === 'done'} onClick={() => aim(seat)}
-                      aria-label={`${nameOf(seat)}${ally ? ' (같은 팀)' : ''}${gone ? ' 탈락' : ''}${seat === target ? ' · 내 공격 대상' : ''}${hunters.includes(seat) ? ' · 나를 노리는 중' : ''}. 숫자키 ${index + 1}`}>
+                      disabled={!watching && (ally || gone || phase === 'done')} onClick={() => aim(seat)} aria-label={label}>
                       <span className="rival-name">{teamPlay && teamTag(teamOf(match, seat))}<span>{nameOf(seat)}</span>{hunters.includes(seat) && <i className="hunter" aria-hidden="true">⚔</i>}</span>
                       <span className="rival-board"><canvas ref={element => { boards.current[seat] = element; }} width={288} height={576} aria-hidden="true" />{gone && <em>{placeOf(match, seat)}위</em>}</span>
                       <span className="rival-garbage" aria-hidden="true">{pendingGarbage(match, seat) ? `▼${pendingGarbage(match, seat)}` : ''}</span>
@@ -484,8 +512,8 @@ export default function Room() {
                 <ol className="seat-list">
                   {Array.from({ length: ROOM_SEATS }, (_, seat) => {
                     const member = view?.members[seat];
-                    return <li key={seat} data-empty={!member || undefined} data-you={view?.you === seat || undefined}>
-                      {member ? <>{view?.format === 'teams' && teamTag(member.team)}<span className="seat-name">{member.name}{seat === 0 && <small> 방장</small>}</span><span className="seat-ready">{seat === 0 ? '' : member.ready ? '준비' : '대기'}</span></> : <span className="seat-name">빈 자리</span>}
+                    return <li key={seat} data-empty={!member || undefined} data-you={view?.you === seat || undefined} data-watch={member?.team === null || undefined}>
+                      {member ? <>{(teamPlay || member.team === null) && teamTag(member.team)}<span className="seat-name">{member.name}{seat === 0 && <small> 방장</small>}</span><span className="seat-ready">{seat === 0 || member.team === null ? '' : member.ready ? '준비' : '대기'}</span></> : <span className="seat-name">빈 자리</span>}
                     </li>;
                   })}
                 </ol>

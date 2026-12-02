@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Action } from '../src/lib/game';
 import { TICK_MS } from '../src/lib/game';
-import { catchUp, GuestSession, HostSession, MAX_AHEAD_TICKS, MAX_CATCH_UP_TICKS, parseMessage, showsProgress, type NetMessage } from '../src/lib/netplay';
+import { catchUp, GuestSession, HostSession, SpectatorSession, MAX_AHEAD_TICKS, MAX_CATCH_UP_TICKS, parseMessage, showsProgress, type NetMessage } from '../src/lib/netplay';
 import { replayMatch, targetOf } from '../src/lib/versus';
 
 // Delivers each JSON-encoded message `latency` ticks after it was sent.
@@ -190,7 +190,7 @@ test('pongs go back only to the guest that pinged, and rtt is per seat', () => {
 test('multiplayer start messages carry a valid seat and teams', () => {
   const good: NetMessage = { t: 'start', countdown: 3000, seed: 9, side: 2, teams: [0, 1, 2] };
   assert.deepEqual(parseMessage(JSON.stringify(good)), good);
-  for (const bad of [{ side: 0, teams: [0, 1] }, { side: 2, teams: [0, 1] }, { side: 1, teams: [0, 0] }, { side: 1 }, { teams: [0, 1] }])
+  for (const bad of [{ side: -1, teams: [0, 1] }, { side: 2, teams: [0, 1] }, { side: 1, teams: [0, 1], watch: true }, { side: 1, teams: [0, 0] }, { side: 1 }, { teams: [0, 1] }])
     assert.equal(parseMessage(JSON.stringify({ t: 'start', countdown: 3000, seed: 9, ...bad })), null);
   assert.ok(parseMessage(JSON.stringify({ t: 'input', seq: 1, tick: 1, action: 'focus3' })));
   assert.equal(parseMessage(JSON.stringify({ t: 'input', seq: 1, tick: 1, action: 'focus6' })), null);
@@ -209,4 +209,40 @@ test('a guest who leaves is eliminated for everyone and the rest play on', () =>
   assert.equal(host.match.winner, 0);
   assert.deepEqual(guests[1].confirmed, host.match);
   assert.deepEqual(replayMatch(42, host.log, host.match.tick, [0, 1, 2]), host.match, 'forfeits are part of the replay');
+});
+
+test('a watching host runs a match between guests, and a spectator follows it exactly', () => {
+  const teams = [0, 1, 2];
+  let now = 0;
+  const flights: { at: number; to: string; from: number; raw: string }[] = [];
+  const lag = 3;
+  const host = new HostSession(42, message => {
+    for (const to of ['g0', 'g1', 'g2', 'w']) flights.push({ at: now + lag, to, from: -1, raw: JSON.stringify(message) });
+  }, teams, null);
+  const guests = [0, 1, 2].map(side => new GuestSession(42, message => flights.push({ at: now + lag, to: 'host', from: side, raw: JSON.stringify(message) }), side, teams));
+  const watcher = new SpectatorSession(42, () => {}, teams);
+  assert.equal(host.input('left'), false, 'a watching host has no board');
+  assert.equal(host.aim(1), false);
+  const moves: Action[] = ['left', 'right', 'rotate', 'down', 'drop'];
+  let rng = 3;
+  const random = () => { rng = (rng * 1103515245 + 12345) >>> 0; return rng / 2 ** 32; };
+  const deliver = () => {
+    for (const flight of flights.filter(flight => flight.at <= now)) {
+      flights.splice(flights.indexOf(flight), 1);
+      const message = parseMessage(flight.raw)!;
+      if (flight.to === 'host') host.receive(message, now, flight.from);
+      else if (flight.to === 'w') watcher.receive(message, now);
+      else guests[Number(flight.to[1])].receive(message, now);
+    }
+  };
+  for (let i = 0; i < 8000 && !host.match.ended; i++) {
+    for (const guest of guests) if (random() < 0.25) guest.input(moves[Math.floor(random() * 5)]);
+    now++; deliver(); host.step(); for (const guest of guests) guest.step();
+  }
+  for (let i = 0; i < 20; i++) { now++; deliver(); }
+  assert.equal(host.match.ended, true);
+  assert.ok(host.log.some(input => input.side === 0), 'seat 0 is a guest here');
+  for (const guest of guests) assert.deepEqual(guest.confirmed, host.match);
+  assert.deepEqual(watcher.view, host.match);
+  assert.deepEqual(parseMessage(JSON.stringify({ t: 'start', countdown: 3000, seed: 9, teams, names: ['a', 'b', 'c'], watch: true }))?.t, 'start');
 });

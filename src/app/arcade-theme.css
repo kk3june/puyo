@@ -418,3 +418,11 @@ kbd { color:#cbd7e7; background:#293149; border-color:#566078; border-bottom-wid
   .room-side .rival-garbage { min-height:12px; font-size:9px; }
   .room-side .seat-list { overflow:auto; }
 }
+/* Picking a place in the lobby: a team (with how full it is) or watching. */
+.team-tag.watch { background:#3a4266; color:#c9d0ea; padding:0 5px; }
+.seat-list li[data-watch] { color:#9aa6c8; }
+.segmented.places button { font-size:11px; padding:7px 4px; white-space:nowrap; }
+.segmented button:disabled { opacity:.4; cursor:not-allowed; }
+@container (max-height: 470px) {
+  .board-overlay .segmented.places button { font-size:10px; padding:5px 2px; }
+}

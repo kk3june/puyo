@@ -1,20 +1,29 @@
 // Room lobby, kept by the host and mirrored to every guest over the data
-// channels. Seat order is join order (the host is seat 0). In free-for-all
-// every seat is its own team; in team play each player picks team A, B or C.
+// channels. The host only picks the format and starts; every member picks
+// their own place: a team (or "in" for free-for-all), or watching. Teams have
+// fixed sizes, so a full team must lose a member before anyone else can join
+// it; stepping out to watch is how players swap.
 import type { Team } from './battle';
 
 export const ROOM_SEATS = 6;
 export const TEAM_NAMES = ['A', 'B', 'C'] as const;
 export const NAME_MAX = 10;
-export type Format = 'ffa' | 'teams';
-export type Member = { key: string; name: string; team: Team; ready: boolean };
-/** What a guest sees: everyone in seat order, which seat is theirs, and whether a game is on. */
+export const FORMATS = {
+  ffa: { label: '개인전', teams: 0, size: 0 },
+  '2v2': { label: '2:2', teams: 2, size: 2 },
+  '3v3': { label: '3:3', teams: 2, size: 3 },
+  '2v2v2': { label: '2:2:2', teams: 3, size: 2 },
+} as const;
+export type Format = keyof typeof FORMATS;
+/** `team` is null while watching. In free-for-all a player's team is 0 ("in"). */
+export type Member = { key: string; name: string; team: Team | null; ready: boolean };
+/** What a guest sees: everyone in join order, which one is them, and whether a game is on. */
 export type LobbyView = { format: Format; members: Omit<Member, 'key'>[]; you: number; playing: boolean };
 
 export type LobbyMessage =
   | { t: 'hello'; name: string } // guest → host, first message on the channel
   | { t: 'ready'; ready: boolean } // guest → host
-  | { t: 'team'; team: Team } // guest → host
+  | { t: 'team'; team: Team | null } // guest → host: join a team (or play), or null to watch
   | ({ t: 'lobby' } & LobbyView) // host → one guest
   | { t: 'full' }; // host → guest: no seat left
 
@@ -24,7 +33,8 @@ export function cleanName(raw: unknown) {
   return [...raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()].slice(0, NAME_MAX).join('');
 }
 
-const validTeam = (team: unknown): team is Team => Number.isInteger(team) && (team as number) >= 0 && (team as number) < TEAM_NAMES.length;
+const isFormat = (value: unknown): value is Format => typeof value === 'string' && Object.hasOwn(FORMATS, value);
+const validTeam = (team: unknown): team is Team | null => team === null || Number.isInteger(team) && (team as number) >= 0 && (team as number) < TEAM_NAMES.length;
 
 export function parseLobby(raw: unknown): LobbyMessage | null {
   if (typeof raw !== 'string' || raw.length > 4000) return null;
@@ -37,7 +47,7 @@ export function parseLobby(raw: unknown): LobbyMessage | null {
       case 'full': return message;
       case 'lobby': {
         const { format, members, you, playing } = message;
-        const ok = (format === 'ffa' || format === 'teams') && typeof playing === 'boolean' && Array.isArray(members) &&
+        const ok = isFormat(format) && typeof playing === 'boolean' && Array.isArray(members) &&
           members.length >= 1 && members.length <= ROOM_SEATS && Number.isInteger(you) && you >= 0 && you < members.length &&
           members.every(member => typeof member?.name === 'string' && member.name.length <= NAME_MAX * 2 && validTeam(member.team) && typeof member.ready === 'boolean');
         return ok ? message : null;
@@ -45,6 +55,20 @@ export function parseLobby(raw: unknown): LobbyMessage | null {
       default: return null;
     }
   } catch { return null; }
+}
+
+/** How many of the members are on `team` (0 = "in" for free-for-all). */
+export function teamCount(members: readonly { team: Team | null }[], team: Team) {
+  return members.filter(member => member.team === team).length;
+}
+
+/** Whether member `you` may move to `team` (null = watch) under the format's sizes. */
+export function canPick(format: Format, members: readonly { team: Team | null }[], you: number, team: Team | null) {
+  if (team === null) return true;
+  const { teams, size } = FORMATS[format];
+  if (teams === 0) return team === 0;
+  if (team >= teams) return false;
+  return members[you]?.team === team || teamCount(members, team) < size;
 }
 
 export class Lobby {
@@ -57,64 +81,72 @@ export class Lobby {
   }
 
   find(key: string) { return this.members.find(member => member.key === key); }
+  private index(key: string) { return this.members.findIndex(member => member.key === key); }
 
-  /** Seats a guest; false when the room is full. */
+  /** Seats a guest (playing in free-for-all, watching in team play until they pick); false when the room is full. */
   join(key: string, name: unknown) {
     if (this.find(key)) return true;
     if (this.members.length >= ROOM_SEATS) return false;
     this.joined++;
-    this.members.push({ key, name: cleanName(name) || `플레이어${this.joined}`, team: this.format === 'teams' ? this.smallestTeam() : 0, ready: false });
+    this.members.push({ key, name: cleanName(name) || `플레이어${this.joined}`, team: this.format === 'ffa' ? 0 : null, ready: false });
     return true;
   }
 
   leave(key: string) {
-    const index = this.members.findIndex(member => member.key === key);
+    const index = this.index(key);
     if (index > 0) this.members.splice(index, 1);
   }
 
   setReady(key: string, ready: boolean) {
     const member = this.find(key);
-    if (member && member.key !== 'host') member.ready = ready;
+    if (member && member.key !== 'host' && member.team !== null) member.ready = ready;
   }
 
-  setTeam(key: string, team: Team) {
+  /** Moves a member to a team, or to watching with null. Refused when that team is full. */
+  setTeam(key: string, team: Team | null) {
     const member = this.find(key);
-    if (member && this.format === 'teams' && validTeam(team)) member.team = team;
+    if (!member || !validTeam(team) || !canPick(this.format, this.members, this.index(key), team)) return false;
+    if (member.team !== team && member.key !== 'host') member.ready = false;
+    member.team = team;
+    return true;
   }
 
-  /** Switching format asks everyone to confirm again; team play starts as A/B alternating. */
+  /** A new format puts everyone back to choosing: playing in free-for-all, watching in team play. */
   setFormat(format: Format) {
-    if (format === this.format) return;
+    if (!isFormat(format) || format === this.format) return;
     this.format = format;
-    this.members.forEach((member, seat) => {
-      member.team = format === 'teams' ? seat % 2 : 0;
+    for (const member of this.members) {
+      member.team = format === 'ffa' ? 0 : null;
       if (member.key !== 'host') member.ready = false;
-    });
+    }
   }
 
-  private smallestTeam() {
-    const sizes = [0, 1].map(team => this.members.filter(member => member.team === team).length);
-    return sizes[1] < sizes[0] ? 1 : 0;
-  }
+  /** Members who will play, in join order: their order is the seat order of the match. */
+  players() { return this.members.filter(member => member.team !== null); }
 
   /** Why the game cannot start yet, or null when it can. */
   blocker() {
-    if (this.members.length < 2) return '친구가 들어오면 시작할 수 있어요.';
-    if (this.members.some(member => !member.ready)) return '모두 준비하면 시작할 수 있어요.';
-    if (this.format === 'teams' && new Set(this.members.map(member => member.team)).size < 2) return '두 팀 이상으로 나눠 주세요.';
+    const { teams, size } = FORMATS[this.format];
+    const players = this.players();
+    if (teams === 0 && players.length < 2) return '참가자가 2명 이상이어야 해요.';
+    for (let team = 0; team < teams; team++) {
+      const missing = size - teamCount(players, team);
+      if (missing > 0) return `${TEAM_NAMES[team]}팀 자리가 ${missing}개 비어 있어요.`;
+    }
+    if (players.some(member => !member.ready)) return '참가자가 모두 준비하면 시작할 수 있어요.';
     return null;
   }
 
-  /** Teams per seat for the match: one team per seat in free-for-all, the picked letter (A=0) in team play. */
+  /** Teams per seat for the match: one team per player in free-for-all, the picked letter (A=0) in team play. */
   teams(): Team[] {
-    return this.members.map((member, seat) => this.format === 'ffa' ? seat : member.team);
+    return this.players().map((member, seat) => this.format === 'ffa' ? seat : member.team!);
   }
 
   view(key: string): LobbyView {
     return {
       format: this.format, playing: this.playing,
       members: this.members.map(({ name, team, ready }) => ({ name, team, ready })),
-      you: Math.max(0, this.members.findIndex(member => member.key === key)),
+      you: Math.max(0, this.index(key)),
     };
   }
 }
