@@ -217,8 +217,10 @@ export default function Versus() {
         if (!current.view.ended && now - lastHeard.current > SILENCE_MS) { fail('상대의 응답이 없어 대전을 종료했어요.', 'timeout'); return; }
       }
       const view = current.view;
+      // 1:1 always has a seat: the host plays seat 0, the guest seat 1.
+      const seat = current.side ?? 0;
       const boards = [mine.current, theirs.current];
-      for (const [index, target] of [current.side, 1 - current.side].entries()) {
+      for (const [index, target] of [seat, 1 - seat].entries()) {
         const context = boards[index]?.getContext('2d');
         if (!context) continue;
         painters[target].sync(view.games[target], now);
@@ -230,8 +232,8 @@ export default function Versus() {
         setStatus({ view, rtt: current.rtt, stalled: current instanceof GuestSession && current.stalled });
       }
       if (view.ended && painters.every(painter => painter.remaining(now) === 0)) {
-        const own = view.games[current.side];
-        track('versus_end', { outcome: view.winner === null ? 'draw' : view.winner === teamOf(view, current.side) ? 'win' : 'loss', role: roleOf(current.side),
+        const own = view.games[seat];
+        track('versus_end', { outcome: view.winner === null ? 'draw' : view.winner === teamOf(view, seat) ? 'win' : 'loss', role: roleOf(seat),
           max_chain: own.maxChain, score: own.score, duration: Math.round(view.tick * TICK_MS / 1000), rtt_ms: Math.round(current.rtt) });
         setPhase('done'); return;
       }
