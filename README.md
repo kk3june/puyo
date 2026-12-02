@@ -42,7 +42,7 @@ http://localhost:3000 에서 실행됩니다. 환경변수가 없어도 게임�
   - **지정**: 고른 상대에게 모두 보냅니다. 그 상대가 탈락하면 자동으로 순차로 돌아갑니다. 같은 팀원이나 탈락한 사람은 지정할 수 없습니다.
   - 대상 변경은 이동·회전처럼 입력 기록에 남는 조작(`cycle`, `focus0`~`focus5`)이라 모든 기기에서 같은 틱에 적용되며, 연쇄 애니메이션 중에도 바꿀 수 있습니다.
   - 막힌 플레이어는 탈락하고, 생존자가 있는 팀이 하나만 남으면 그 팀이 이깁니다. 마지막 팀들이 같은 틱에 모두 막히면 무승부입니다.
-  - 1:1은 `/versus`, 3~6명은 친구 방(`/room`)에서 플레이합니다.
+  - 1:1은 `/versus`, 3~6명은 멀티플레이(`/room`)에서 플레이합니다.
 - 게임 종료 후 로그인해도 현재 탭에 완료 기록이 남습니다. 로그인 후 ‘랭킹에 기록 남기기’를 누르세요. 게임 시작으로부터 24시간 내에 등록할 수 있습니다. 새 게임을 시작하면 미등록 기록을 대체합니다.
 - 낙하는 화면 주사율에 맞춰 보간하고, 바로 놓기는 잔상과 착지 반동을 표시합니다. 소멸은 팽창 → 파편 → 중력 낙하 → 다음 연쇄 순서로 진행합니다. OS의 동작 줄이기 설정에서는 흔들림·잔상·파편을 줄이되 게임 시간과 판정은 동일합니다.
 - 애니메이션 구간에는 다음 조각의 조작·낙하가 잠시 대기하며 3분 타이머는 계속 진행됩니다. 브라우저와 서버가 동일한 `sprint-v3` 규칙(연출 시간 + 낙하 보너스)으로 검증합니다. 이전 `sprint-v1`/`sprint-v2` 게임도 원래 규칙으로 등록할 수 있고 기존 기록은 보존됩니다. 현재 랭킹과 기기 최고 점수는 새 규칙끼리 비교하며, 예전 기기 기록도 삭제하지 않습니다.
@@ -60,7 +60,7 @@ http://localhost:3000 에서 실행됩니다. 환경변수가 없어도 게임�
 - **TURN 중계** (`/api/versus/ice`): 매치 참가자에게만 Cloudflare Realtime TURN의 2시간짜리 자격증명을 발급합니다. 키는 서버에만 둡니다(`CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_API_TOKEN`, Production 전용). 브라우저가 막는 53번 포트 주소는 뺍니다. 무료 사용량은 월 1,000GB이고 중계된 연결만 과금 대상입니다. 대전 데이터는 입력과 확정 프레임뿐이라 한 판에 수 MB를 넘지 않습니다. 키가 유출되면 Cloudflare 대시보드에서 키를 지우고 새로 만듭니다.
 - **매칭 저장소**: `supabase/migrations/202611020001_versus_matchmaking.sql`과 친구 초대용 `202611240001_versus_invites.sql`을 적용하면 Supabase를 씁니다. 이때 필요한 것은 `NEXT_PUBLIC_SUPABASE_URL`과 `SUPABASE_SERVICE_ROLE_KEY`뿐이고, 카카오 설정은 필요 없습니다. Supabase가 없으면 로컬 개발용 메모리 저장소를 쓰는데, 프로세스 하나에서만 동작하므로 Vercel에서는 503을 반환합니다. 플레이어는 익명 `puyo_guest` 쿠키로 구분합니다.
 
-## 친구 방 (`/room`, 2~6명)
+## 멀티플레이 (`/room`, 2~6명)
 
 친구끼리 최대 6명이 개인전이나 팀전(2:2, 3:3, 2:2:2 등)으로 대전합니다. 랜덤 매칭은 없고 방 링크로만 들어옵니다.
 
@@ -96,7 +96,7 @@ http://localhost:3000 에서 실행됩니다. 환경변수가 없어도 게임�
 4. 사용자 동의 후에만 스크립트를 로드합니다. 거절하면 GA 네트워크 요청을 만들지 않습니다. 광고 관련 동의와 Google Signals는 비활성화했습니다.
 5. 이벤트: `page_view`, `game_start`, `game_end`, `login_click`, `login`, `score_submit`, `leaderboard_view`. 점수, 연쇄, 게임 시간, 모드 등만 보내며 계정 ID/이메일/별명을 보내지 않습니다.
    - 1:1 대전: `versus_search`, `versus_invite`(`action`: create/share/copy/join), `versus_rematch`(새 판 시작, 호스트에서 기록), `versus_start`(`role`: host/guest, `mode`: random/invite, `route`: direct/relay), `versus_end`(`outcome`: win/loss/draw, `role`, `score`, `max_chain`, `duration`초, `rtt_ms`), `versus_error`(`reason`, `phase`, `role`). 매치 ID, 시드, 초대 코드, 상대 정보는 보내지 않습니다.
-   - 친구 방: `room_create`, `room_join`, `room_start`(`players`, `watchers`, `format`: ffa/2v2/3v3/2v2v2), `room_end`(`players`, `format`, `role`: host/guest/watch, `outcome`, `place`, `score`, `max_chain`, `duration`, `rtt_ms`), `room_error`(`reason`, `phase`, `role`). 방 코드, 이름, 상대 정보는 보내지 않습니다.
+   - 멀티플레이: `room_create`, `room_join`, `room_start`(`players`, `watchers`, `format`: ffa/2v2/3v3/2v2v2), `room_end`(`players`, `format`, `role`: host/guest/watch, `outcome`, `place`, `score`, `max_chain`, `duration`, `rtt_ms`), `room_error`(`reason`, `phase`, `role`). 방 코드, 이름, 상대 정보는 보내지 않습니다.
    - `versus_error`의 `reason`: `matchmaking`(매칭 서버 오류), `signaling`(연결 정보 교환 실패), `peer_unreachable`(중계를 포함해 연결 경로를 찾지 못함), `opponent_left`, `disconnected`, `timeout`. `versus_start`는 연결이 성공한 뒤에 보내므로, 연결 실패율은 `peer_unreachable` ÷ (`versus_start` + `peer_unreachable`)로 봅니다. 중계 사용 비율은 `versus_start`의 `route`로 봅니다.
 6. 동의한 실제 브라우저에서 게임 종료 및 기록 저장 후 GA Realtime에서 확인합니다. DebugView는 Tag Assistant 등으로 디버그 모드를 켜고 확인할 수 있습니다.
 

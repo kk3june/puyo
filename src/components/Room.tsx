@@ -324,7 +324,7 @@ export default function Room() {
     try { await navigator.clipboard.writeText(roomUrl(code)); setCopied(true); } catch { setCopied(false); }
   }
   async function shareLink() {
-    try { await navigator.share({ title: 'PUYO ROOM 친구 대전', text: `뿌요 대전 방에 들어와! 방 코드 ${code}`, url: roomUrl(code) }); } catch { /* dismissed */ }
+    try { await navigator.share({ title: 'PUYO ROOM 멀티플레이', text: `뿌요 대전 방에 들어와! 방 코드 ${code}`, url: roomUrl(code) }); } catch { /* dismissed */ }
   }
 
   // ---- play -----------------------------------------------------------------
@@ -483,18 +483,18 @@ export default function Room() {
 
   return <div className="site-shell versus-shell">
     <header className="header"><a className="logo" href="/" aria-label="PUYO ROOM 홈"><span className="logo-mark"><Blob color={2} tiny /></span>puyo<span>room</span><span className="logo-dot">✦</span></a>
-      <nav><a href="/">솔로 플레이</a><a href="/versus">1:1 대전</a></nav>
-      <a className="button account" href="/versus">← 1:1 대전</a>
+      <nav><a href="/">솔로 플레이</a><a href="/versus">1:1 대전</a><a href="/room" aria-current="page">멀티플레이</a></nav>
+      <a className="button account" href="/">← 홈</a>
     </header>
     <main>
-      <section ref={card} className="game-card versus-card room-card" data-play={running && !watching ? 'on' : undefined} data-controls={watching ? 'gesture' : controlMode} data-rivals={inGame ? rivals.length : 0} aria-label="친구 대전 방">
+      <section ref={card} className="game-card versus-card room-card" data-play={running && !watching ? 'on' : undefined} data-controls={watching ? 'gesture' : controlMode} data-rivals={inGame ? rivals.length : 0} aria-label="멀티플레이 방">
         <div className="card-heading"><div><span className="player-chip">{inGame ? match.games.length : view?.members.length ?? 1}P</span><span className="live-dot" /> {teamPlay ? `TEAM ${FORMATS[format].label}` : 'FREE FOR ALL'}{watching && ' · 관전'}</div><div className="heading-tools"><span className="mode-badge">친선전</span><ControlModeToggle mode={controlMode} onChange={setControlMode} disabled={running} /></div></div>
         <div className="versus-layout" {...boardPointer}>
           <div className="versus-main">
             <GarbageMeter count={inGame ? pendingGarbage(match, shown) : 0} label={watching ? nameOf(shown) : '내'} />
             <div className="board-slot"><div className="board-unit"><div className="playfield"><canvas ref={element => { boards.current[shown] = element; }} width={288} height={576} data-phase={phase} aria-label={watching ? `${nameOf(shown)}의 게임판` : '내 게임판. 방향키로 이동 및 회전, 스페이스로 바로 놓기, 숫자키로 공격 대상 선택.'} />
               {(phase !== 'playing' || out) && <div className="board-overlay" role="status">
-                {phase === 'idle' && <><div className="overlay-blobs"><Blob color={1}/><Blob color={2}/><Blob color={3}/></div><span className="overlay-eyebrow">FRIENDS ROOM</span><h2>{incoming ? '친구의 방' : '친구들과 대전'}</h2>
+                {phase === 'idle' && <><div className="overlay-blobs"><Blob color={1}/><Blob color={2}/><Blob color={3}/></div><span className="overlay-eyebrow">MULTIPLAYER</span><h2>{incoming ? '친구의 방' : '멀티플레이'}</h2>
                   <p>{incoming ? <>방 코드 <b className="invite-inline">{incoming}</b></> : <>최대 6명 · 개인전 또는 팀전 · 관전</>}</p>
                   <label className="name-field"><span>내 이름</span><input value={name} maxLength={NAME_MAX} placeholder="비우면 자동으로 정해져요" onChange={event => saveName(event.target.value)} /></label>
                   {incoming
