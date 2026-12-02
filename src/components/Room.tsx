@@ -469,7 +469,8 @@ export default function Room() {
       : view.playing
         ? <small>이번 판이 끝나면 함께할 수 있어요.</small>
         : me?.team === null
-          ? <small>{teamPlay ? '팀을 고르면 플레이, 그대로 두면 관전해요.' : '관전으로 들어가요.'}</small>
+          // Same button slot as "준비" so the panel never jumps when a format change makes you a watcher.
+          ? <><button className="button start" disabled>관전 중</button><small>{teamPlay ? '팀을 고르면 플레이, 그대로 두면 관전해요.' : '참가를 누르면 함께 플레이해요.'}</small></>
           : <><button className={`button start${me?.ready ? '' : ' primary'}`} onClick={() => tell({ t: 'ready', ready: !me?.ready })}>{me?.ready ? '준비 취소' : '준비'}</button><small>{me?.ready ? '방장이 시작하면 바로 게임이 열려요.' : '준비를 누르면 방장이 시작할 수 있어요.'}</small></>}
     <button className="text-button overlay-link" onClick={leave}>{isHost ? '방 닫기' : '나가기'}</button>
   </>;
@@ -532,7 +533,7 @@ export default function Room() {
                   {Array.from({ length: ROOM_SEATS }, (_, seat) => {
                     const member = view?.members[seat];
                     return <li key={seat} data-empty={!member || undefined} data-you={view?.you === seat || undefined} data-watch={member?.team === null || undefined}>
-                      {member ? <>{(teamPlay || member.team === null) && teamTag(member.team)}<span className="seat-name">{member.name}{seat === 0 && <small> 방장</small>}</span><span className="seat-ready">{seat === 0 || member.team === null ? '' : member.ready ? '준비' : '대기'}</span></> : <span className="seat-name">빈 자리</span>}
+                      {member ? <>{teamPlay || member.team === null ? teamTag(member.team) : <span className="team-tag in">참가</span>}<span className="seat-name">{member.name}{seat === 0 && <small> 방장</small>}</span><span className="seat-ready">{seat === 0 || member.team === null ? '' : member.ready ? '준비' : '대기'}</span></> : <span className="seat-name">빈 자리</span>}
                     </li>;
                   })}
                 </ol>

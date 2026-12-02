@@ -419,7 +419,10 @@ kbd { color:#cbd7e7; background:#293149; border-color:#566078; border-bottom-wid
   .room-side .seat-list { overflow:auto; }
 }
 /* Picking a place in the lobby: a team (with how full it is) or watching. */
-.team-tag.watch { background:#3a4266; color:#c9d0ea; padding:0 5px; }
+.team-tag.watch { background:#3a4266; color:#c9d0ea; }
+.team-tag.in { background:#2b3a5c; color:#9fb0d6; }
+/* Every seat row carries a tag of one fixed width, so names never move when the format changes. */
+.seat-list .team-tag { width:34px; padding:0; }
 .seat-list li[data-watch] { color:#9aa6c8; }
 .segmented.places button { font-size:11px; padding:7px 4px; white-space:nowrap; }
 .segmented button:disabled { opacity:.4; cursor:not-allowed; }
