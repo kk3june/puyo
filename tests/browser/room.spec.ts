@@ -148,9 +148,10 @@ test('the host can just watch while two guests play', async ({ browser }) => {
     await page.goto(`/room?code=${code}`);
     await page.getByRole('button', { name: '참가하기' }).click();
     await expect(page.getByRole('heading', { name: '대기실' })).toBeVisible({ timeout: 20_000 });
-    await page.getByRole('button', { name: '준비', exact: true }).click();
   }
+  // Everyone is in before anyone is ready, or the room would start without Bo.
   await host.getByRole('group', { name: '내 자리' }).getByRole('button', { name: '관전' }).click();
+  for (const page of [ann, bo]) await page.getByRole('button', { name: '준비', exact: true }).click();
   await startNow(host);
   for (const page of [ann, bo]) await expect(page.locator('canvas[data-phase="playing"]')).toBeVisible({ timeout: 10_000 });
   await expect(ann.locator('.rival')).toHaveCount(1);
