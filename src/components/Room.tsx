@@ -83,6 +83,8 @@ export default function Room() {
   const seats = useRef<string[]>([]);
   const watchers = useRef<string[]>([]);
   const dropped = useRef<string[]>([]);
+  // Guests still connecting (no hello yet): the room does not start by itself without them.
+  const arriving = useRef(new Set<string>());
   // Guest only
   const host = useRef<{ channel: RTCDataChannel; peer: RTCPeerConnection } | null>(null);
   const hostHeard = useRef(0);
@@ -112,7 +114,7 @@ export default function Room() {
     guests.current.clear();
     if (host.current) { sendOn(host.current.channel, { t: 'leave' }); host.current.channel.close(); host.current.peer.close(); host.current = null; }
     if (lobby.current && codeRef.current) closeRoom(codeRef.current);
-    lobby.current = null; session.current = null; seats.current = []; watchers.current = []; dropped.current = [];
+    lobby.current = null; session.current = null; seats.current = []; watchers.current = []; dropped.current = []; arriving.current.clear();
   }, []);
   const codeRef = useRef('');
   const fail = useCallback((message: string, reason: string) => {
@@ -157,6 +159,7 @@ export default function Room() {
   }, []);
 
   const removeGuest = useCallback((key: string, why: string) => {
+    arriving.current.delete(key);
     const guest = guests.current.get(key);
     if (!guest) return;
     guests.current.delete(key);
@@ -180,6 +183,7 @@ export default function Room() {
 
   const welcome = useCallback(async (matchId: string, signal: AbortSignal) => {
     const timeout = within(signal, CONNECT_MS);
+    arriving.current.add(matchId); publish();
     try {
       const { peer, channel } = await connectPeer({ matchId, role: 'host', seed: 0 }, timeout);
       if (signal.aborted) { peer.close(); return; }
@@ -192,6 +196,7 @@ export default function Room() {
         const said = parseLobby(event.data);
         if (said) {
           if (said.t === 'hello') {
+            arriving.current.delete(matchId);
             if (!room.join(matchId, said.name)) { sendOn(channel, { t: 'full' }); removeGuest(matchId, '들어오지 못했어요.'); return; }
             setNotice(`${room.find(matchId)!.name}님이 들어왔어요.`);
           }
@@ -210,7 +215,8 @@ export default function Room() {
       channel.addEventListener('close', () => removeGuest(matchId, '연결이 끊겼어요.'));
     } catch {
       // The guest gave up or could not be reached; free their seat.
-      if (!signal.aborted) dropped.current.push(matchId);
+      arriving.current.delete(matchId);
+      if (!signal.aborted) { dropped.current.push(matchId); publish(); }
     }
   }, [publish, removeGuest]);
 
@@ -416,7 +422,7 @@ export default function Room() {
   useEffect(() => {
     const room = lobby.current;
     if (!isHost || phase !== 'lobby' || !room || room.playing) return;
-    const ready = !room.blocker();
+    const ready = !room.blocker() && arriving.current.size === 0;
     if (ready !== room.starting) { room.starting = ready; publish(); }
     if (!ready) return;
     const timer = setTimeout(startGame, AUTO_START_MS);
@@ -463,7 +469,7 @@ export default function Room() {
       : <p>{FORMATS[view.format].label} · {view.members.length}명</p>}
     <div className="segmented places" role="group" aria-label="내 자리">{places.map(({ team, label }) => <button key={label} type="button" aria-pressed={me?.team === team} disabled={!canPick(view.format, view.members, view.you, team)} onClick={() => pickTeam(team)}>{label}</button>)}</div>
     {isHost
-      ? <><button className="button primary start" onClick={startGame} disabled={!!blocker}>{view.starting ? '바로 시작' : '게임 시작'} <span>▶</span></button><small className={view.starting ? 'rematch-note' : undefined}>{view.starting ? '모두 준비됐어요! 곧 시작해요.' : blocker ?? `${lobby.current?.players().length ?? 0}명이 플레이해요.`}</small></>
+      ? <><button className="button primary start" onClick={startGame} disabled={!!blocker}>{view.starting ? '바로 시작' : '게임 시작'} <span>▶</span></button><small className={view.starting ? 'rematch-note' : undefined}>{view.starting ? '모두 준비됐어요! 곧 시작해요.' : blocker ?? (arriving.current.size ? '들어오는 친구를 기다리고 있어요.' : `${lobby.current?.players().length ?? 0}명이 플레이해요.`)}</small></>
       : view.starting
         ? <><small className="rematch-note">모두 준비됐어요! 곧 시작해요.</small>{me?.team !== null && <button className="button start" onClick={() => tell({ t: 'ready', ready: false })}>준비 취소</button>}</>
       : view.playing

@@ -183,14 +183,14 @@ test('the game starts by itself a moment after everyone is ready', async ({ brow
   for (const context of contexts) await context.close();
 });
 
-test('room API: only the host polls, codes are validated, and a full room turns people away', async ({ request, playwright }) => {
-  const origin = { Origin: 'http://localhost:3217' };
+test('room API: only the host polls, codes are validated, and a full room turns people away', async ({ request, playwright, baseURL }) => {
+  const origin = { Origin: new URL(baseURL!).origin };
   const created = await (await request.post('/api/versus/room', { headers: origin, data: { action: 'create' } })).json();
   expect(created.code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
   expect((await request.post('/api/versus/room', { headers: origin, data: { action: 'join', code: 'bad' } })).status()).toBe(400);
   expect((await request.post('/api/versus/room', { headers: { Origin: 'https://evil.example' }, data: { action: 'create' } })).status()).toBe(403);
   expect((await request.post('/api/versus/room', { headers: origin, data: { action: 'join', code: created.code } })).status()).toBe(409);
-  const players = await Promise.all(Array.from({ length: 6 }, () => playwright.request.newContext({ baseURL: 'http://localhost:3217' })));
+  const players = await Promise.all(Array.from({ length: 6 }, () => playwright.request.newContext({ baseURL })));
   const statuses = [];
   for (const player of players) statuses.push((await player.post('/api/versus/room', { headers: origin, data: { action: 'join', code: created.code } })).status());
   expect(statuses).toEqual([200, 200, 200, 200, 200, 409]);
