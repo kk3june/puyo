@@ -443,3 +443,22 @@ kbd { color:#cbd7e7; background:#293149; border-color:#566078; border-bottom-wid
 /* Text links keep a 6px tap pad; their text still sits one gap below. */
 .board-overlay > :is(.overlay-link, .versus-link) { margin-top:calc(var(--ov-gap) - 6px); padding:6px; }
 .header nav a[aria-current=page] { color:#fff; font-weight:700; }
+/* Phones in a game: rivals become a strip of small boards across the top, and
+   your board takes the full width below. --mini is a rival board's height; it
+   also shrinks so five rivals always fit across. */
+@media (hover:none) and (pointer:coarse), (max-width:560px) {
+  .game-card.room-card:not([data-rivals="0"]) .versus-layout { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); gap:8px; }
+  .room-card:not([data-rivals="0"]) .versus-main { grid-row:2; }
+  .room-card:not([data-rivals="0"]) .room-side { grid-row:1; display:flex; flex-direction:row; flex-wrap:wrap; align-items:center; gap:4px 8px; min-height:0;
+    --mini:min(clamp(60px, 11dvh, 104px), calc((100vw - 24px - 24px) / 5 * 2 - 12px)); }
+  .room-card:not([data-rivals="0"]) .room-side .rivals { order:1; flex:1 0 100%; display:flex; justify-content:center; gap:6px; min-height:0; }
+  .room-card:not([data-rivals="0"]) .room-side .rival { position:relative; flex:none; width:calc(var(--mini) / 2 + 8px); padding:2px; gap:2px; border-radius:7px; }
+  .room-card:not([data-rivals="0"]) .room-side .rival-name { font-size:9px; gap:2px; }
+  .room-card:not([data-rivals="0"]) .room-side .rival-name .team-tag { flex:none; min-width:12px; width:12px; height:12px; padding:0; font-size:8px; line-height:12px; text-align:center; }
+  .room-card:not([data-rivals="0"]) .room-side .rival-board { flex:none; height:var(--mini); }
+  .room-card:not([data-rivals="0"]) .room-side .rival-board canvas { width:auto; height:100%; max-width:none; border-radius:4px; }
+  .room-card:not([data-rivals="0"]) .room-side .rival-board em { font-size:14px; }
+  .room-card:not([data-rivals="0"]) .room-side .rival-garbage { position:absolute; left:0; right:0; bottom:4px; min-height:0; text-align:center; font-size:9px; text-shadow:0 1px 3px #000; }
+  .room-card:not([data-rivals="0"]) .room-side .aim-status { flex:1; min-width:0; min-height:16px; font-size:10px; }
+  .room-card:not([data-rivals="0"]) .room-side .net-status { flex:none; min-height:0; font-size:10px; }
+}
